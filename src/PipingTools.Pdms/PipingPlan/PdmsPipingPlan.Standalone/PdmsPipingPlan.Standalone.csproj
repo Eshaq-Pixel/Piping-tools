@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Release</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">x86</Platform>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>PdmsPipingPlan.Standalone</RootNamespace>
+    <AssemblyName>PdmsPipingPlan.Standalone</AssemblyName>
+    <TargetFrameworkVersion>v4.0</TargetFrameworkVersion>
+    <OutputPath>..\..\dist\Standalone\</OutputPath>
+    <IntermediateOutputPath>obj\x86\$(Configuration)\</IntermediateOutputPath>
+    <PlatformTarget>x86</PlatformTarget>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Windows.Forms" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\PdmsPipingPlan.Core\Models\PipingPlanModels.cs" />
+    <Compile Include="..\PdmsPipingPlan.Core\Data\DemoPlantFactory.cs" />
+    <Compile Include="..\PdmsPipingPlan.Core\Engine\PipingPlanLayoutEngine.cs" />
+    <Compile Include="..\PdmsPipingPlan.Core\Engine\DxfPlanExporter.cs" />
+    <Compile Include="..\PdmsPipingPlan.Core\Engine\PdfPlanExporter.cs" />
+    <Compile Include="..\PdmsPipingPlan.Core\Engine\PdmsDraftMacroGenerator.cs" />
+    <Compile Include="..\PdmsPipingPlan.Core\Engine\ScheduleCsvExporter.cs" />
+    <Compile Include="..\PdmsPipingPlan.UI\IPdmsPlanHostBridge.cs" />
+    <Compile Include="..\PdmsPipingPlan.UI\PipingPlanCanvasControl.cs" />
+    <Compile Include="..\PdmsPipingPlan.UI\MainPipingPlanForm.cs" />
+    <Compile Include="Program.cs" />
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

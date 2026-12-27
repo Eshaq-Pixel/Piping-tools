@@ -1,0 +1,17 @@
+# Build outputs
+[Bb]in/
+[Oo]bj/
+dist/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.idea/
+
+# OS & Temp
+Thumbs.db
+.DS_Store
+*.tmp
+*.bak
+*.log

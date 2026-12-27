@@ -1,0 +1,15 @@
+-- AVEVA PDMS 12.1 SP4 Launcher (alias)
+-- Run in Command Window:
+--   pml rehash all
+--   call !!vfrsupport_pdms()
+
+define function !!vfrsupport_pdms()
+  import 'VfrPipeSupport.Pdms'
+  handle (1000,0)
+    -- Assembly already imported in this session
+  endhandle
+
+  using namespace 'VfrPipeSupport.Aveva'
+  !app = object SupportAppLauncher()
+  !app.ShowForm()
+endfunction

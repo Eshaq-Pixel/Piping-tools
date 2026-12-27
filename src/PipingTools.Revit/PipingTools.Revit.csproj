@@ -1,0 +1,65 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net48;net8.0-windows</TargetFrameworks>
+    <AssemblyName>PipingTools.Revit</AssemblyName>
+    <RootNamespace>PipingIso.Revit</RootNamespace>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <PlatformTarget>x64</PlatformTarget>
+    <Platforms>x64;AnyCPU</Platforms>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <ResolveAssemblyWarnOrErrorOnTargetArchitectureMismatch>None</ResolveAssemblyWarnOrErrorOnTargetArchitectureMismatch>
+    <NoWarn>$(NoWarn);MSB3277;MSB3270;CA1416</NoWarn>
+  </PropertyGroup>
+
+  <!-- Revit 2024 (.NET Framework 4.8) -->
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net48'">
+    <RevitDir Condition="Exists('C:\Program Files\Autodesk\Revit 2024\RevitAPI.dll')">C:\Program Files\Autodesk\Revit 2024\</RevitDir>
+    <DefineConstants>$(DefineConstants);REVIT_2024</DefineConstants>
+  </PropertyGroup>
+
+  <!-- Revit 2025-2027 (.NET 8.0) -->
+  <PropertyGroup Condition="'$(TargetFramework)' != 'net48'">
+    <RevitDir Condition="Exists('C:\Program Files\Autodesk\Revit 2025\RevitAPI.dll')">C:\Program Files\Autodesk\Revit 2025\</RevitDir>
+    <RevitDir Condition="'$(RevitDir)' == '' and Exists('C:\Program Files\Autodesk\Revit 2026\RevitAPI.dll')">C:\Program Files\Autodesk\Revit 2026\</RevitDir>
+    <RevitDir Condition="'$(RevitDir)' == '' and Exists('C:\Program Files\Autodesk\Revit 2027\RevitAPI.dll')">C:\Program Files\Autodesk\Revit 2027\</RevitDir>
+    <DefineConstants>$(DefineConstants);REVIT_2025</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="WindowsBase" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' != 'net48'">
+    <PackageReference Include="System.Drawing.Common" Version="8.0.0" />
+    <PackageReference Include="System.Text.Encoding.CodePages" Version="8.0.0" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(RevitDir)' != ''">
+    <Reference Include="RevitAPI">
+      <HintPath>$(RevitDir)RevitAPI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="RevitAPIUI">
+      <HintPath>$(RevitDir)RevitAPIUI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PipingTools.Core\PipingTools.Core.csproj" />
+    <Compile Include="..\PipingTools.Supports\Core\**\*.cs" LinkBase="Supports\Core" />
+    <Compile Include="..\PipingTools.Supports\UI\*.cs" LinkBase="Supports\UI" />
+    <EmbeddedResource Include="Resources\VfrMetricGenericModel.rft.gz" LogicalName="VfrPipeSupport.Revit.Resources.VfrMetricGenericModel.rft.gz" />
+  </ItemGroup>
+
+  <Target Name="ResolveProjectReferences" Condition="'$(IsCrossTargetingBuild)' == 'true'" />
+</Project>

@@ -1,0 +1,78 @@
+using System;
+using System.Collections.Generic;
+using VfrPipeSupport.Core.Models;
+
+namespace VfrPipeSupport.UI
+{
+    /// <summary>
+    /// Interactive selection actions that require closing a modal dialog (Autodesk Revit)
+    /// so the host 3D viewport regains full Win32 focus before PickObject runs.
+    /// </summary>
+    public enum ExternalPickAction
+    {
+        None = 0,
+        PickHostPipe = 1,
+        PickLinkedPipe = 2
+    }
+
+    /// <summary>
+    /// Optional interface implemented by modal host bridges (Autodesk Revit 2024/2025)
+    /// to execute native viewport picking cleanly outside WinForms ShowDialog().
+    /// </summary>
+    public interface IExternalPickHost
+    {
+        ExternalPickAction PendingPickAction { get; set; }
+        string SecondaryPickButtonText { get; }
+        PipeContext ExecutePendingPick(ExternalPickAction action, out string statusMessage);
+    }
+
+    /// <summary>
+    /// Host bridge implemented by PDMS 12.1 SP4, AVEVA E3D 2.10/3.1, Autodesk Revit 2024/2025, and Standalone Preview runner.
+    /// </summary>
+    public interface IHostBridge
+    {
+        string HostName { get; }
+        bool IsE3d { get; }
+        bool IsConnected { get; }
+        bool SupportsInteractive3DPick { get; }
+
+        /// <summary>Fired automatically whenever the user clicks a pipe/component in PDMS/E3D or picks a 3D point.</summary>
+        event Action<PipeContext, string> ActivePipeChanged;
+
+        /// <summary>Enables or disables automatic live CE selection tracking in the host CAD session.</summary>
+        void SetLiveTracking(bool enabled);
+
+        /// <summary>Reads active Current Element (CE) pipe attributes from PDMS/E3D/Revit.</summary>
+        PipeContext ReadCurrentPipe(out string statusMessage);
+
+        /// <summary>Lists existing ZONEs in the current MDB for target selection.</summary>
+        List<string> GetAvailableZones();
+
+        /// <summary>Executes the generated support build inside the host CAD/BIM application (PDMS, E3D, or Revit).</summary>
+        bool ExecuteBuild(SupportBuildRequest request, SupportBuildResult result, out string statusMessage);
+
+        /// <summary>Optional hook invoked with the owner form before interactive picking (used by Revit PickObject).</summary>
+        PipeContext PickPipeInteractive(System.Windows.Forms.Form ownerForm, out string statusMessage);
+
+        /// <summary>Activates native 3D point-on-pipe picker (PDMS EDGPACKET) so user clicks exact support coordinate on any tube.</summary>
+        void StartInteractive3DPointPick(out string statusMessage);
+
+        /// <summary>Draws a temporary 3D crosshair & tag preview marker in PDMS/E3D at the pending support location.</summary>
+        void ShowPlacementAid(Vector3D position, Vector3D pipeDirection, double dropHeightH, bool fromCenterline, double pipeOdMm, string label);
+
+        /// <summary>Clears temporary 3D placement preview marker.</summary>
+        void ClearPlacementAid();
+
+        /// <summary>Moves the most recently created support (and its ATTA) by the given world delta in mm.</summary>
+        bool MoveLastCreatedSupport(Vector3D deltaMm, out string statusMessage);
+
+        /// <summary>Rotates the most recently created support around the vertical Z axis through its pipe placement point (CW degrees).</summary>
+        bool RotateLastCreatedSupport(double deltaYawDeg, out string statusMessage);
+
+        /// <summary>Toggles lightweight fast-orbit 3D graphics representation in the host CAD session (PDMS / E3D REPR acceleration).</summary>
+        bool SetFastOrbitDisplayMode(bool fastMode, out string statusMessage);
+
+        /// <summary>Scans existing pipe supports in the live CAD/BIM model (PDMS/E3D/Revit) to build per-line MTO.</summary>
+        List<SupportMtoRecord> ScanModelSupportsForMto(string targetZone, out string statusMessage);
+    }
+}

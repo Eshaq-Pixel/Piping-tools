@@ -1,0 +1,16 @@
+-- AVEVA E3D 2.10 / 3.1 Launcher for VFR Piping Standard Support Generator
+-- Place VfrPipeSupport.E3d.dll and SupportConfig.json inside Everything3D root folder.
+-- Place this file inside PMLLIB\design\functions\ then run in Command Window:
+--   pml rehash all
+--   call !!vfrsupporte3d()
+
+define function !!vfrsupporte3d()
+  import 'VfrPipeSupport.E3d'
+  handle (1000,0)
+    -- Assembly already imported in this session
+  endhandle
+
+  using namespace 'VfrPipeSupport.Aveva'
+  !app = object SupportAppLauncher()
+  !app.ShowForm()
+endfunction

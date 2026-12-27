@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Release</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">x86</Platform>
+    <ProjectGuid>{A1B2C3D4-2100-4000-8000-000000000002}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <RootNamespace>VfrPipeSupport</RootNamespace>
+    <AssemblyName>VfrPipeSupport.E3d</AssemblyName>
+    <TargetFrameworkVersion>v4.0</TargetFrameworkVersion>
+    <FileAlignment>512</FileAlignment>
+    <PlatformTarget>x86</PlatformTarget>
+    <E3dInstallDir Condition=" '$(E3dInstallDir)' == '' And Exists('C:\Program Files (x86)\AVEVA\Everything3D2.10\PMLNet.dll') ">C:\Program Files (x86)\AVEVA\Everything3D2.10</E3dInstallDir>
+    <E3dInstallDir Condition=" '$(E3dInstallDir)' == '' And Exists('C:\Program Files (x86)\AVEVA\Everything3D3.1\PMLNet.dll') ">C:\Program Files (x86)\AVEVA\Everything3D3.1</E3dInstallDir>
+    <E3dInstallDir Condition=" '$(E3dInstallDir)' == '' ">C:\Program Files (x86)\AVEVA\Everything3D2.10</E3dInstallDir>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|x86' ">
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>..\..\dist\E3D\</OutputPath>
+    <DefineConstants>TRACE;AVEVA_E3D</DefineConstants>
+    <WarningLevel>4</WarningLevel>
+    <PlatformTarget>x86</PlatformTarget>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="PMLNet">
+      <HintPath>$(E3dInstallDir)\PMLNet.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="Aveva.Core.Database">
+      <HintPath>$(E3dInstallDir)\Aveva.Core.Database.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="Aveva.Core.Geometry">
+      <HintPath>$(E3dInstallDir)\Aveva.Core.Geometry.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="Aveva.Core.Utilities">
+      <HintPath>$(E3dInstallDir)\Aveva.Core.Utilities.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\PipingTools.Supports\Core\Models\PipeContext.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Models\GeometryPrimitives.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Models\SupportModels.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Models\SupportConfig.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Models\MtoModels.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Data\PipeSizeTable.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Data\StructuralProfileTable.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Data\MaterialTable.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Data\CatalogHelpers.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Data\StandardCatalog_AnchorsAndStops.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Data\StandardCatalog_GuidesClampsConcrete.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Data\StandardCatalog_FoundationAndStructure.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Data\StandardCatalog_ShoesSpringsHardware.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Data\StandardSupportRepository.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Engine\SupportCodingEngine.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Engine\SupportGeometryBuilder.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Engine\PdmsCommandGenerator.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Engine\SupportMtoEngine.cs" />
+    <Compile Include="..\PipingTools.Supports\UI\IHostBridge.cs" />
+    <Compile Include="..\PipingTools.Supports\UI\SupportSchematicControl.cs" />
+    <Compile Include="..\PipingTools.Supports\UI\ConfigEditorForm.cs" />
+    <Compile Include="..\PipingTools.Supports\UI\MtoReportForm.cs" />
+    <Compile Include="..\PipingTools.Supports\UI\MainSupportForm.cs" />
+    <Compile Include="..\PipingTools.Supports\AvevaShared\AvevaHostBridge.cs" />
+    <Compile Include="..\PipingTools.Supports\AvevaShared\SupportAppLauncher.cs" />
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

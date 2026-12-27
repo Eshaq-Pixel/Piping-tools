@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Piping ISO</title>
+<style>
+  :root{--bg:#1b1f24;--panel:#242a31;--line:#38414b;--txt:#e6e9ed;--dim:#98a3af;--acc:#3b9cff}
+  *{box-sizing:border-box}
+  body{margin:0;height:100vh;display:grid;grid-template-columns:340px 1fr;background:var(--bg);color:var(--txt);font:13px/1.4 system-ui,Segoe UI,Arial,sans-serif}
+  aside{background:var(--panel);border-right:1px solid var(--line);overflow:auto;padding:14px}
+  h1{font-size:16px;margin:0 0 12px}
+  h2{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin:18px 0 8px}
+  #drop{border:2px dashed var(--line);border-radius:8px;padding:16px;text-align:center;color:var(--dim);cursor:pointer}
+  #drop.over{border-color:var(--acc);color:var(--txt)}
+  button,select,input[type=text]{background:#2e3640;color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font:inherit}
+  button{cursor:pointer} button:hover{border-color:var(--acc)} button:disabled{opacity:.4;cursor:default}
+  button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+  button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+  .row{display:flex;gap:6px;align-items:center;margin:6px 0;flex-wrap:wrap}
+  .row label{width:96px;color:var(--dim)}
+  .row input[type=range]{flex:1}
+  #list div{padding:6px 8px;border-radius:6px;cursor:pointer;display:flex;justify-content:space-between}
+  #list div:hover{background:#2e3640} #list div.sel{background:#1d4d80}
+  #warn{color:#ffb454;font-size:12px;max-height:120px;overflow:auto;white-space:pre-wrap}
+  #symbox{display:none;margin-top:8px}
+  textarea{width:100%;height:260px;background:#14181c;color:#cfe3ff;border:1px solid var(--line);border-radius:6px;font:12px/1.35 Consolas,monospace;padding:8px}
+  #err{color:#ff7b72;font-size:12px}
+  main{position:relative;overflow:hidden;background:#3a3f46}
+  #view{position:absolute;inset:0;cursor:grab} #view.drag{cursor:grabbing}
+  #stage{position:absolute;left:0;top:0;transform-origin:0 0;box-shadow:0 4px 24px #0008}
+  #empty{position:absolute;inset:0;display:grid;place-items:center;color:#9aa5b1;pointer-events:none}
+  #hint{position:absolute;right:10px;bottom:8px;color:#9aa5b1;font-size:11px}
+</style>
+</head>
+<body>
+<aside>
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+    <h1 style="margin:0">Piping ISO</h1>
+    <button id="donateBtn" style="background:#e11d48;border-color:#e11d48;color:#fff;font-weight:600;padding:4px 10px">❤️ Donate</button>
+  </div>
+
+  <div id="drop" title="Click or press Ctrl+O to choose files">Drop <b>.pcf</b> files here<br>or click to choose <span style="font-size:11px;color:var(--acc)">(Ctrl+O)</span></div>
+  <input id="file" type="file" accept=".pcf,.txt" multiple hidden>
+  <div class="row"><button id="sample">Load sample</button><button id="clear">Clear</button></div>
+
+  <h2>Lines</h2>
+  <div id="list"></div>
+
+  <h2>Sheet</h2>
+  <div class="row"><label>Size</label>
+    <select id="sheet"><option>A4</option><option selected>A3</option><option>A2</option></select></div>
+  <div class="row"><label>North</label>
+    <button class="rot on" data-n="0">0°</button><button class="rot" data-n="90">90°</button>
+    <button class="rot" data-n="180">180°</button><button class="rot" data-n="270">270°</button></div>
+  <div class="row"><label>Project</label><input id="project" type="text" value="" placeholder="Optional project title" style="flex:1"></div>
+
+  <h2>Drawing</h2>
+  <div class="row"><label>Text height</label><input id="textH" type="range" min="1.8" max="4" step="0.1" value="2.5"><span id="textHv">2.5</span></div>
+  <div class="row"><label>Symbol size</label><input id="symScale" type="range" min="0.6" max="2" step="0.1" value="1"><span id="symScalev">1.0</span></div>
+  <div class="row"><label>Weld dots</label><input id="weld" type="checkbox" checked></div>
+  <div class="row"><label>EL labels</label><input id="el" type="checkbox" checked></div>
+  <div class="row"><label>Line label</label><input id="lineLabel" type="checkbox" checked></div>
+  <div class="row"><label>Weld numbers</label><input id="weldNo" type="checkbox"></div>
+  <div class="row"><label>Field welds</label><input id="fieldValve" type="checkbox"><span style="color:var(--dim)">next to valves</span></div>
+  <div class="row"><label>Cut list</label><input id="cut" type="checkbox" checked></div>
+  <div class="row"><label>Multi-sheet</label><input id="minPerM" type="range" min="0" max="40" step="1" value="10"><span id="minPerMv">10 mm/m</span></div>
+  <div class="row"><label>Dimensions</label><select id="dim"><option value="segments">to valves/fittings</option><option value="run">whole run</option><option value="both">both</option></select></div>
+  <div class="row"><label>Elbow</label>
+    <select id="elbow"><option value="">from symbols.json</option><option value="miter">miter</option><option value="arc">arc</option></select></div>
+
+  <h2>Symbols</h2>
+  <div class="row"><button id="symEdit">Edit symbols.json</button></div>
+  <div id="symbox">
+    <textarea id="symtext" spellcheck="false"></textarea>
+    <div class="row"><button id="symApply" class="primary">Apply</button><button id="symReset">Reset to default</button></div>
+    <div id="err"></div>
+  </div>
+
+  <h2>Export</h2>
+  <div class="row"><button id="dxf" class="primary" disabled title="Export current line to DXF (Ctrl+S)">DXF <span style="font-size:10px;opacity:0.8;font-weight:normal">(Ctrl+S)</span></button><button id="pdf" class="primary" disabled>PDF</button>
+    <button id="zip" disabled>All lines (ZIP)</button></div>
+  <div style="color:var(--dim);font-size:11px">DWG: open the DXF in AutoCAD / Plant 3D and Save As DWG.</div>
+  <div style="margin-top:8px;padding:8px;background:#1e293b;border:1px solid #334155;border-radius:6px;font-size:11px;color:#93c5fd">
+    ⚡ <b>Revit 3D Line Exporter:</b> خروجی مجزای لاین‌ها به NWC، IFC و STEP (.stp) همراه با خواندن و اعمال خودکار متریال و رنگ از Piping System در ریبون رویت فعال است.
+  </div>
+
+  <h2>Warnings</h2>
+  <div id="warn">—</div>
+</aside>
+
+<main>
+  <div id="view"><div id="stage"></div></div>
+  <div id="empty">Load a PCF file to see the isometric</div>
+  <div id="pager" style="position:absolute;left:50%;top:10px;transform:translateX(-50%);display:none;gap:8px;align-items:center;background:#242a31cc;border:1px solid var(--line);border-radius:8px;padding:4px 10px"><button id="prev" title="Previous page (Left Arrow)">◀</button><span id="pg">1 / 1</span><button id="next" title="Next page (Right Arrow)">▶</button></div>
+  <div id="hint">Ctrl+O = Open · Ctrl+S = Export DXF · ◀/▶ = Pages/Lines · wheel = zoom · drag = pan · dblclick = fit</div>
+
+  <div id="donateModal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,0.75);z-index:100;place-items:center;padding:20px">
+    <div style="background:#242a31;border:1px solid var(--line);border-radius:12px;max-width:560px;width:100%;padding:24px;box-shadow:0 20px 50px rgba(0,0,0,0.6)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+        <h3 style="margin:0;font-size:17px;color:#fff">♥ Support, Donate & Contact</h3>
+        <button id="donateClose" style="padding:2px 8px">✕</button>
+      </div>
+      <p dir="rtl" style="line-height:1.7;color:#d1d5db;margin:0 0 12px;font-size:13.5px">
+        همکار و مهندس گرامی،<br>
+        این نرم‌افزار با هدف خودکارسازی، دقت بالا و سرعت در تولید نقشه‌های ایزومتریک لوله‌کشی (Piping Isometric)، لیست اقلام (MTO / Cut List) و ابزارهای هوشمند مدل‌سازی در Revit توسعه یافته است. اگر این مجموعه در پروژه‌های شما مفید بوده است، می‌توانید با حمایت مالی (Donate) ما را در توسعه و ارتقای مستمر آن همراهی فرمایید.
+      </p>
+      <p style="line-height:1.5;color:#98a3af;margin:0 0 14px;font-size:12.5px">
+        Support ongoing development and new ISO/ASME features via TRON network (TRC20 / TRX / USDT-TRC20):
+      </p>
+      <div style="background:#14181c;border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px">
+        <div style="font-size:11px;color:#3b9cff;font-weight:600;margin-bottom:6px">WALLET ADDRESS (TRON / TRC20):</div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input id="donateAddr" type="text" readonly value="TAkCFh3cQaGbt8BtixzUtLDGXu6UN8Hh9j" style="flex:1;font-family:Consolas,monospace;font-size:13.5px;font-weight:700;background:#1b1f24;color:#fff">
+          <button id="copyDonate" class="primary" style="white-space:nowrap">Copy Address</button>
+        </div>
+        <div id="copyStatus" style="color:#34d399;font-size:12px;margin-top:6px;display:none">✓ Wallet address copied to clipboard!</div>
+      </div>
+      <div style="background:#14181c;border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:14px;font-size:12.5px">
+        <div style="font-size:11px;color:#3b9cff;font-weight:600;margin-bottom:8px">BUG REPORTS, FEEDBACK & CONTACT:</div>
+        <div style="margin-bottom:6px">📧 <b>Email:</b> <a href="mailto:sadeghi.isaac@gmail.com" style="color:#cfe3ff;text-decoration:none">sadeghi.isaac@gmail.com</a></div>
+        <div>🔗 <b>LinkedIn:</b> <a href="https://www.linkedin.com/in/eshaq-sadeghi/" target="_blank" rel="noopener" style="color:#cfe3ff;text-decoration:none">https://www.linkedin.com/in/eshaq-sadeghi/</a></div>
+      </div>
+      <div dir="rtl" style="color:#34d399;font-size:12.5px;text-align:center">از همراهی و حمایت ارزشمند شما صمیمانه سپاسگزاریم.</div>
+    </div>
+  </div>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+let cur = null, north = 0, timer = null, lines = [], page = 1, pages = 1;
+const view = $('#view'), stage = $('#stage');
+let S = {k:1, x:0, y:0};
+
+/* ---------- pan / zoom ---------- */
+function apply(){ stage.style.transform = `translate(${S.x}px,${S.y}px) scale(${S.k})`; }
+function fit(){
+  const svg = stage.querySelector('svg'); if(!svg) return;
+  const w = +svg.getAttribute('width'), h = +svg.getAttribute('height');
+  const vw = view.clientWidth, vh = view.clientHeight;
+  S.k = Math.min(vw/w, vh/h)*0.96; S.x = (vw - w*S.k)/2; S.y = (vh - h*S.k)/2; apply();
+}
+view.addEventListener('wheel', e => {
+  e.preventDefault();
+  const r = view.getBoundingClientRect(), mx = e.clientX-r.left, my = e.clientY-r.top;
+  const f = e.deltaY < 0 ? 1.15 : 1/1.15;
+  S.x = mx-(mx-S.x)*f; S.y = my-(my-S.y)*f; S.k *= f; apply();
+}, {passive:false});
+let drag = null;
+view.addEventListener('mousedown', e => { drag = {x:e.clientX-S.x, y:e.clientY-S.y}; view.classList.add('drag'); });
+window.addEventListener('mousemove', e => { if(drag){ S.x = e.clientX-drag.x; S.y = e.clientY-drag.y; apply(); } });
+window.addEventListener('mouseup', () => { drag = null; view.classList.remove('drag'); });
+view.addEventListener('dblclick', fit);
+window.addEventListener('resize', fit);
+
+/* ---------- options ---------- */
+function opts(){
+  return new URLSearchParams({
+    sheet: $('#sheet').value, north, textH: $('#textH').value, symbolScale: $('#symScale').value,
+    weld: $('#weld').checked ? 1 : 0, weldNo: $('#weldNo').checked ? 1 : 0, fieldValve: $('#fieldValve').checked ? 1 : 0,
+    el: $('#el').checked ? 1 : 0, lineLabel: $('#lineLabel').checked ? 1 : 0, cut: $('#cut').checked ? 1 : 0,
+    minPerM: $('#minPerM').value, dim: $('#dim').value, elbow: $('#elbow').value, project: $('#project').value
+  }).toString();
+}
+function schedule(keepView=true){ clearTimeout(timer); timer = setTimeout(() => render(!keepView), 150); }
+
+/* ---------- data ---------- */
+async function refresh(){
+  const r = await (await fetch('/api/lines')).json();
+  lines = r.lines;
+  if (!lines.find(l => l.id === cur)) cur = lines.length ? lines[0].id : null;
+  $('#list').innerHTML = lines.map(l =>
+    `<div data-id="${l.id}" class="${l.id===cur?'sel':''}"><span>${l.name}</span><span style="color:var(--dim)">${l.items}</span></div>`).join('');
+  $('#warn').textContent = r.warnings.length ? r.warnings.join('\n') : '—';
+  ['dxf','pdf','zip'].forEach(id => $('#'+id).disabled = !lines.length);
+  render(true);
+}
+async function render(doFit){
+  if (cur == null){ stage.innerHTML = ''; $('#empty').style.display = 'grid'; return; }
+  $('#empty').style.display = 'none';
+  const r = await fetch(`/api/svg?id=${cur}&page=${page}&${opts()}`);
+  const t = await r.text();
+  if (!r.ok){ stage.innerHTML = ''; $('#warn').textContent = t; return; }
+  stage.innerHTML = t;
+  const sv = stage.querySelector('svg');
+  pages = +sv.getAttribute('data-pages') || 1; page = +sv.getAttribute('data-page') || 1;
+  $('#pager').style.display = pages > 1 ? 'flex' : 'none';
+  $('#pg').textContent = `${page} / ${pages}`;
+  if (doFit) fit(); else apply();
+}
+async function upload(files){
+  const arr = [];
+  for (const f of files) arr.push({name: f.name, text: await f.text()});
+  await fetch('/api/upload', {method:'POST', body: JSON.stringify({files: arr})});
+  refresh();
+}
+
+/* ---------- events ---------- */
+$('#drop').onclick = () => $('#file').click();
+$('#file').onchange = e => { upload(e.target.files); e.target.value = ''; };
+['dragover','dragenter'].forEach(n => $('#drop').addEventListener(n, e => { e.preventDefault(); $('#drop').classList.add('over'); }));
+['dragleave','drop'].forEach(n => $('#drop').addEventListener(n, e => { e.preventDefault(); $('#drop').classList.remove('over'); }));
+$('#drop').addEventListener('drop', e => upload(e.dataTransfer.files));
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) upload(e.dataTransfer.files); });
+
+$('#sample').onclick = async () => { await fetch('/api/sample'); refresh(); };
+$('#clear').onclick = async () => { await fetch('/api/clear'); cur = null; refresh(); };
+function selectLine(id){
+  cur = id; page = 1;
+  document.querySelectorAll('#list div').forEach(x => x.classList.toggle('sel', +x.dataset.id === cur));
+  render(true);
+}
+$('#list').onclick = e => { const d = e.target.closest('[data-id]'); if(!d) return; selectLine(+d.dataset.id); };
+
+/* ---------- global keyboard shortcuts ---------- */
+window.addEventListener('keydown', e => {
+  const isCtrlOrMeta = e.ctrlKey || e.metaKey;
+  const activeEl = document.activeElement;
+  const inInput = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT' || activeEl.isContentEditable);
+
+  // 'Ctrl + O' to trigger file selection
+  if (isCtrlOrMeta && (e.key === 'o' || e.key === 'O')) {
+    e.preventDefault();
+    $('#file').click();
+    return;
+  }
+
+  // 'Ctrl + S' to export current DXF
+  if (isCtrlOrMeta && (e.key === 's' || e.key === 'S')) {
+    e.preventDefault();
+    if (!$('#dxf').disabled && cur != null) {
+      $('#dxf').click();
+    }
+    return;
+  }
+
+  // Arrow keys to navigate between line pages (and lines)
+  if (!inInput) {
+    if (e.key === 'ArrowLeft') {
+      if (pages > 1 && page > 1) {
+        e.preventDefault();
+        page--;
+        render(true);
+      } else if (lines.length > 1) {
+        const idx = lines.findIndex(l => l.id === cur);
+        if (idx > 0) {
+          e.preventDefault();
+          selectLine(lines[idx - 1].id);
+        }
+      }
+    } else if (e.key === 'ArrowRight') {
+      if (pages > 1 && page < pages) {
+        e.preventDefault();
+        page++;
+        render(true);
+      } else if (lines.length > 1) {
+        const idx = lines.findIndex(l => l.id === cur);
+        if (idx >= 0 && idx < lines.length - 1) {
+          e.preventDefault();
+          selectLine(lines[idx + 1].id);
+        }
+      }
+    } else if (e.key === 'ArrowUp') {
+      if (lines.length > 1) {
+        const idx = lines.findIndex(l => l.id === cur);
+        if (idx > 0) {
+          e.preventDefault();
+          selectLine(lines[idx - 1].id);
+        }
+      }
+    } else if (e.key === 'ArrowDown') {
+      if (lines.length > 1) {
+        const idx = lines.findIndex(l => l.id === cur);
+        if (idx >= 0 && idx < lines.length - 1) {
+          e.preventDefault();
+          selectLine(lines[idx + 1].id);
+        }
+      }
+    }
+  }
+});
+
+document.querySelectorAll('.rot').forEach(b => b.onclick = () => {
+  north = +b.dataset.n; page = 1; document.querySelectorAll('.rot').forEach(x => x.classList.toggle('on', x === b)); render(true); });
+['sheet','dim','elbow','weld','weldNo','fieldValve','el','lineLabel','cut','project'].forEach(id => $('#'+id).addEventListener('input', () => schedule(id !== 'sheet')));
+$('#minPerM').oninput = () => { const v = +$('#minPerM').value; $('#minPerMv').textContent = v ? v + ' mm/m' : 'off'; page = 1; schedule(false); };
+$('#textH').oninput = () => { $('#textHv').textContent = (+$('#textH').value).toFixed(1); schedule(); };
+$('#symScale').oninput = () => { $('#symScalev').textContent = (+$('#symScale').value).toFixed(1); schedule(); };
+
+$('#dxf').onclick = () => location.href = `/api/dxf?id=${cur}&page=${page}&${opts()}`;
+$('#pdf').onclick = () => location.href = `/api/pdf?id=${cur}&${opts()}`;
+$('#zip').onclick = () => location.href = `/api/zip?${opts()}`;
+
+$('#symEdit').onclick = async () => {
+  const box = $('#symbox');
+  if (box.style.display === 'block'){ box.style.display = 'none'; return; }
+  $('#symtext').value = await (await fetch('/api/symbols')).text();
+  box.style.display = 'block';
+};
+$('#symApply').onclick = async () => {
+  const r = await (await fetch('/api/symbols', {method:'POST', body: $('#symtext').value})).json();
+  $('#err').textContent = r.error ? 'Invalid JSON: ' + r.error : 'Applied.';
+  if (!r.error) render(false);
+};
+$('#symReset').onclick = async () => {
+  await fetch('/api/symbols/reset'); $('#symtext').value = await (await fetch('/api/symbols')).text();
+  $('#err').textContent = 'Reset.'; render(false);
+};
+
+$('#prev').onclick = () => { if (page > 1){ page--; render(true); } };
+$('#next').onclick = () => { if (page < pages){ page++; render(true); } };
+$('#donateBtn').onclick = () => { $('#donateModal').style.display = 'grid'; $('#copyStatus').style.display = 'none'; };
+$('#donateClose').onclick = () => { $('#donateModal').style.display = 'none'; };
+$('#donateModal').onclick = e => { if (e.target === $('#donateModal')) $('#donateModal').style.display = 'none'; };
+$('#copyDonate').onclick = async () => {
+  const addr = 'TAkCFh3cQaGbt8BtixzUtLDGXu6UN8Hh9j';
+  try { await navigator.clipboard.writeText(addr); } catch { $('#donateAddr').select(); document.execCommand('copy'); }
+  $('#copyStatus').style.display = 'block';
+};
+refresh();
+</script>
+</body>
+</html>

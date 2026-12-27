@@ -1,0 +1,277 @@
+-- ============================================================================
+-- VFR Standard Pipe Support Generator - 3D EDG Point Pick Callback (PDMS/E3D)
+-- Called automatically by EDGPACKET.definePosition when user clicks a 3D point
+-- directly on a pipe in the PDMS Design 3D graphical view.
+-- ============================================================================
+define function !!vfrsupportpickcb(!pickRet is ANY)
+
+  !lines = object ARRAY()
+
+  -- Extract exact clicked 3D world position
+  !pos = object POSITION()
+  !pos = !pickRet.position.wrt(WORLD)
+  handle any
+    !pos = !!CE.position.wrt(WORLD)
+    handle any
+    endhandle
+  endhandle
+
+  -- Extract picked element (fallback to CE)
+  !ce = !!CE
+  !ce = !pickRet.item
+  handle any
+    !ce = !!CE
+  endhandle
+
+  !refStr = ''
+  !refStr = !ce.ref.string()
+  handle any
+  endhandle
+  !lines.append('REF=' + !refStr)
+  !lines.append('TYPE=' + !ce.type)
+  !lines.append('NAME=' + !ce.name)
+
+  !pName = ''
+  !bName = ''
+  !pSpec = ''
+  !iSpec = ''
+  !pipeRef = !ce
+  !branRef = !ce
+  !isPiping = FALSE
+
+  if (!ce.type eq 'PIPE') then
+    !isPiping = TRUE
+    !pipeRef = !ce
+    !pName = !ce.name
+    !branRef = !ce.members[1]
+    handle any
+      !branRef = !ce
+    endhandle
+    !bName = !branRef.name
+    handle any
+    endhandle
+  elseif (!ce.type eq 'BRAN') then
+    !isPiping = TRUE
+    !branRef = !ce
+    !bName = !ce.name
+    !pipeRef = !ce.owner
+    handle any
+    endhandle
+    !pName = !pipeRef.name
+    handle any
+    endhandle
+  else
+    !ownType = ''
+    !ownType = !ce.owner.type
+    handle any
+    endhandle
+    if (!ownType eq 'BRAN') then
+      !isPiping = TRUE
+      !branRef = !ce.owner
+      !bName = !branRef.name
+      !pipeRef = !branRef.owner
+      handle any
+      endhandle
+      !pName = !pipeRef.name
+      handle any
+      endhandle
+    else
+      !pName = !ce.name
+    endif
+  endif
+
+  !lines.append('ISPIPING=' + !isPiping.string())
+
+  !pSpec = !branRef.pspec.name
+  handle any
+    !pSpec = !pipeRef.pspec.name
+    handle any
+    endhandle
+  endhandle
+  !iSpec = !branRef.ispec.name
+  handle any
+    !iSpec = !pipeRef.ispec.name
+    handle any
+    endhandle
+  endhandle
+  !lines.append('PIPE=' + !pName)
+  !lines.append('BRAN=' + !bName)
+  !lines.append('PSPEC=' + !pSpec)
+  !lines.append('ISPEC=' + !iSpec)
+
+  !bUnit = ''
+  var !bUnit UNITS BORE
+  handle any
+  endhandle
+  !lines.append('BORE_UNIT=' + !bUnit)
+
+  !boreStr = ''
+  if (!ce.type eq 'PIPE' or !ce.type eq 'BRAN') then
+    !boreStr = !branRef.hbore.string()
+    handle any
+      !boreStr = !branRef.tbore.string()
+      handle any
+        !boreStr = !branRef.members[1].abore.string()
+        handle any
+        endhandle
+      endhandle
+    endhandle
+  else
+    !boreStr = !ce.abore.string()
+    handle any
+      !boreStr = !ce.lbore.string()
+      handle any
+        !boreStr = !ce.ppbore[1].string()
+        handle any
+          !boreStr = !branRef.hbore.string()
+          handle any
+            !boreStr = !branRef.tbore.string()
+            handle any
+            endhandle
+          endhandle
+        endhandle
+      endhandle
+    endhandle
+  endif
+  !lines.append('BORE_RAW=' + !boreStr)
+
+  !odStr = ''
+  !odStr = !ce.lpod.string()
+  handle any
+    !odStr = !ce.apod.string()
+    handle any
+      !odStr = !ce.ppod[1].string()
+      handle any
+      endhandle
+    endhandle
+  endhandle
+  !lines.append('OD_RAW=' + !odStr)
+
+  !insuStr = '0'
+  !insuStr = !ce.insuthickness.string()
+  handle any
+    !insuStr = !ce.itx.string()
+    handle any
+      !insuStr = !branRef.itx.string()
+      handle any
+        !insuStr = '0'
+      endhandle
+    endhandle
+  endhandle
+  !lines.append('INSU=' + !insuStr)
+
+  !lines.append('E=' + !pos.east.string())
+  !lines.append('N=' + !pos.north.string())
+  !lines.append('U=' + !pos.up.string())
+
+  !dir = object DIRECTION('E')
+  if (!ce.type eq 'PIPE' or !ce.type eq 'BRAN') then
+    !dir = !branRef.hdir.wrt(WORLD)
+    handle any
+      !dir = !branRef.hpos.wrt(WORLD).direction(!branRef.tpos.wrt(WORLD))
+      handle any
+      endhandle
+    endhandle
+  else
+    !lv = !ce.leave
+    handle any
+      !lv = 2
+    endhandle
+    !dir = !ce.pdir[!lv].wrt(WORLD)
+    handle any
+      !dir = !ce.pdir[2].wrt(WORLD)
+      handle any
+        !dir = !ce.pdir[1].wrt(WORLD)
+        handle any
+          !dir = !branRef.hdir.wrt(WORLD)
+          handle any
+          endhandle
+        endhandle
+      endhandle
+    endhandle
+  endif
+  !lines.append('DE=' + !dir.east.string())
+  !lines.append('DN=' + !dir.north.string())
+  !lines.append('DU=' + !dir.up.string())
+
+  -- Emit exact Pipe Centerline Anchor (Leave P-Point) so 3D surface clicks on pipe OD/insulation
+  -- ALWAYS project orthogonally onto the true 3D Pipe Centerline (zero radial/elevation offset!)
+  !lPos = object POSITION()
+  !hasLPos = FALSE
+  if (!ce.type eq 'PIPE' or !ce.type eq 'BRAN') then
+    !lPos = !branRef.hpos.wrt(WORLD)
+    handle any
+    elsehandle none
+      !hasLPos = TRUE
+    endhandle
+  else
+    !lPos = !ce.ppos[!lv].wrt(WORLD)
+    handle any
+      !lPos = !ce.position.wrt(WORLD)
+      handle any
+        !lPos = !branRef.hpos.wrt(WORLD)
+        handle any
+        elsehandle none
+          !hasLPos = TRUE
+        endhandle
+      elsehandle none
+        !hasLPos = TRUE
+      endhandle
+    elsehandle none
+      !hasLPos = TRUE
+    endhandle
+  endif
+  if (!hasLPos) then
+    !lines.append('LE=' + !lPos.east.string())
+    !lines.append('LN=' + !lPos.north.string())
+    !lines.append('LU=' + !lPos.up.string())
+  endif
+
+  -- Also emit Arrive P-Point centerline anchor & direction for clicks on arrive leg of ELBO/TEE
+  if (!ce.type ne 'PIPE' and !ce.type ne 'BRAN') then
+    !ar = 1
+    !ar = !ce.arrive
+    handle any
+      !ar = 1
+    endhandle
+    !aPos = !ce.ppos[!ar].wrt(WORLD)
+    handle any
+    elsehandle none
+      !aDir = !ce.pdir[!ar].wrt(WORLD)
+      handle any
+      elsehandle none
+        !lines.append('AE=' + !aPos.east.string())
+        !lines.append('AN=' + !aPos.north.string())
+        !lines.append('AU=' + !aPos.up.string())
+        !lines.append('ADE=' + !aDir.east.string())
+        !lines.append('ADN=' + !aDir.north.string())
+        !lines.append('ADU=' + !aDir.up.string())
+      endhandle
+    endhandle
+  endif
+
+  !tmpDir = ''
+  var !tmpDir EVAR 'TEMP'
+  handle any
+    !tmpDir = 'C:/Temp'
+  endhandle
+  !outPath = !tmpDir.replace('\', '/') + '/vfr_ps_picked.txt'
+  !f = object FILE(!outPath)
+  !f.writefile('OVERWRITE', !lines)
+
+  -- Notify open .NET SupportAppLauncher form immediately
+  import 'VfrPipeSupport.Pdms'
+  handle (1000,0)
+  endhandle
+  handle any
+    import 'VfrPipeSupport.E3d'
+    handle (1000,0)
+    endhandle
+  endhandle
+  using namespace 'VfrPipeSupport.Aveva'
+  !app = object SupportAppLauncher()
+  !app.OnPointPicked(!outPath)
+  handle any
+  endhandle
+
+endfunction

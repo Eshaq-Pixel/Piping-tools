@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>Piping Tools Suite (ISO, Pipe &amp; Duct Hydraulics/Stress, 119 Standard Supports)</Name>
+    <Assembly>PipingTools\PipingTools.Revit.dll</Assembly>
+    <AddInId>9B4F6C21-2026-4A8E-9C11-55A8E0143099</AddInId>
+    <FullClassName>PipingIso.Revit.App</FullClassName>
+    <VendorId>VFR</VendorId>
+    <VendorDescription>Piping Tools Engineering Suite — Isometric, Pipe/Duct CFD &amp; FEA Stress, 119 Standard Supports</VendorDescription>
+  </AddIn>
+</RevitAddIns>

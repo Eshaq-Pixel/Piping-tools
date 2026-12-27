@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Release</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">x86</Platform>
+    <ProjectGuid>{A1B2C3D4-1214-4000-8000-000000000001}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <RootNamespace>VfrPipeSupport</RootNamespace>
+    <AssemblyName>VfrPipeSupport.Pdms</AssemblyName>
+    <TargetFrameworkVersion>v3.5</TargetFrameworkVersion>
+    <FileAlignment>512</FileAlignment>
+    <PlatformTarget>x86</PlatformTarget>
+    <PdmsInstallDir Condition=" '$(PdmsInstallDir)' == '' And Exists('D:\AVEVA\Plant\PDMS12.1.SP4\PMLNet.dll') ">D:\AVEVA\Plant\PDMS12.1.SP4</PdmsInstallDir>
+    <PdmsInstallDir Condition=" '$(PdmsInstallDir)' == '' ">C:\AVEVA\Plant\PDMS12.1.SP4</PdmsInstallDir>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|x86' ">
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>..\..\dist\PDMS12.1.SP4\</OutputPath>
+    <DefineConstants>TRACE;AVEVA_PDMS</DefineConstants>
+    <WarningLevel>4</WarningLevel>
+    <PlatformTarget>x86</PlatformTarget>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|x86' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>..\..\dist\PDMS12.1.SP4\</OutputPath>
+    <DefineConstants>DEBUG;TRACE;AVEVA_PDMS</DefineConstants>
+    <WarningLevel>4</WarningLevel>
+    <PlatformTarget>x86</PlatformTarget>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="PMLNet">
+      <HintPath>$(PdmsInstallDir)\PMLNet.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="Aveva.Pdms.Database">
+      <HintPath>$(PdmsInstallDir)\Aveva.Pdms.Database.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="Aveva.Pdms.Geometry">
+      <HintPath>$(PdmsInstallDir)\Aveva.Pdms.Geometry.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="Aveva.Pdms.Utilities">
+      <HintPath>$(PdmsInstallDir)\Aveva.Pdms.Utilities.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="Aveva.Pdms.Shared">
+      <HintPath>$(PdmsInstallDir)\Aveva.Pdms.Shared.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\PipingTools.Supports\Core\Models\PipeContext.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Models\GeometryPrimitives.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Models\SupportModels.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Models\SupportConfig.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Models\MtoModels.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Data\PipeSizeTable.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Data\StructuralProfileTable.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Data\MaterialTable.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Data\CatalogHelpers.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Data\StandardCatalog_AnchorsAndStops.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Data\StandardCatalog_GuidesClampsConcrete.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Data\StandardCatalog_FoundationAndStructure.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Data\StandardCatalog_ShoesSpringsHardware.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Data\StandardSupportRepository.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Engine\SupportCodingEngine.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Engine\SupportGeometryBuilder.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Engine\PdmsCommandGenerator.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Engine\SupportMtoEngine.cs" />
+    <Compile Include="..\PipingTools.Supports\UI\IHostBridge.cs" />
+    <Compile Include="..\PipingTools.Supports\UI\SupportSchematicControl.cs" />
+    <Compile Include="..\PipingTools.Supports\UI\ConfigEditorForm.cs" />
+    <Compile Include="..\PipingTools.Supports\UI\MtoReportForm.cs" />
+    <Compile Include="..\PipingTools.Supports\UI\MainSupportForm.cs" />
+    <Compile Include="..\PipingTools.Supports\AvevaShared\AvevaHostBridge.cs" />
+    <Compile Include="..\PipingTools.Supports\AvevaShared\SupportAppLauncher.cs" />
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

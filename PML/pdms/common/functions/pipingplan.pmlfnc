@@ -1,0 +1,15 @@
+-- =========================================================================
+-- AVEVA PDMS 12.1 SP4 Piping Plan Deliverable Generator Launcher
+-- Callable from BOTH PDMS DESIGN and PDMS DRAFT:
+--   call !!pipingplan()
+-- =========================================================================
+define function !!pipingplan()
+  import 'PdmsPipingPlan.Pdms'
+  handle any
+    $p [PipingPlan] Notice: PdmsPipingPlan.Pdms assembly already imported or path check needed.
+  endhandle
+
+  using namespace 'PdmsPipingPlan.Pdms'
+  !app = object PipingPlanLauncher()
+  !app.ShowForm()
+endfunction

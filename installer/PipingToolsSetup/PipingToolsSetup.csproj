@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Release</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>VfrEngineeringSuite.Setup</RootNamespace>
+    <AssemblyName>PipingTools_Setup</AssemblyName>
+    <TargetFrameworkVersion>v4.0</TargetFrameworkVersion>
+    <OutputPath>..\..\dist\Installer\</OutputPath>
+    <IntermediateOutputPath>obj\$(Configuration)\</IntermediateOutputPath>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Optimize>true</Optimize>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Windows.Forms" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="InstallerEngine.cs" />
+    <Compile Include="SetupForm.cs" />
+    <Compile Include="Program.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Embedded Payloads: ALL Revit 2024-2027, PDMS 12.1 SP4, and E3D Plugins packed into ONE single Setup EXE -->
+    <EmbeddedResource Include="..\..\dist\Revit2024\PipingTools.Revit.dll">
+      <LogicalName>Net48_PipingTools.Revit.dll</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\dist\Revit2024\PipingTools.Core.dll">
+      <LogicalName>Net48_PipingTools.Core.dll</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\dist\Revit2025\PipingTools.Revit.dll">
+      <LogicalName>Net8_PipingTools.Revit.dll</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\dist\Revit2025\PipingTools.Core.dll">
+      <LogicalName>Net8_PipingTools.Core.dll</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\dist\Revit2025\PipingTools.Revit.deps.json">
+      <LogicalName>Net8_PipingTools.Revit.deps.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\config\SupportConfig.json">
+      <LogicalName>SupportConfig.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\config\symbols.json">
+      <LogicalName>symbols.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\dist\PDMS12.1.SP4\VfrPipeSupport.Pdms.dll">
+      <LogicalName>VfrPipeSupport.Pdms.dll</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\dist\PDMS12.1.SP4\PdmsPipingPlan.Pdms.dll">
+      <LogicalName>PdmsPipingPlan.Pdms.dll</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\dist\E3D\VfrPipeSupport.E3d.dll">
+      <LogicalName>VfrPipeSupport.E3d.dll</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\PML\pdms\design\functions\vfrsupport.pmlfnc">
+      <LogicalName>vfrsupport.pmlfnc</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\PML\pdms\design\functions\vfrsupport_pdms.pmlfnc">
+      <LogicalName>vfrsupport_pdms.pmlfnc</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\PML\pdms\design\functions\vfrsupportpickcb.pmlfnc">
+      <LogicalName>vfrsupportpickcb.pmlfnc</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\PML\e3d\design\functions\vfrsupporte3d.pmlfnc">
+      <LogicalName>vfrsupporte3d.pmlfnc</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\PML\pdms\icons\actions\vfrsupport16.png">
+      <LogicalName>vfrsupport16.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\PML\pdms\common\functions\pipingplan.pmlfnc">
+      <LogicalName>pipingplan.pmlfnc</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\..\PML\pdms\icons\actions\pipingplan16.png">
+      <LogicalName>pipingplan16.png</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

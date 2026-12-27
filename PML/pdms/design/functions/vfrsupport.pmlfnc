@@ -1,0 +1,16 @@
+-- AVEVA PDMS 12.1 SP4 Launcher for VFR Piping Standard Support Generator
+-- Place VfrPipeSupport.Pdms.dll and SupportConfig.json inside PDMS12.1.SP4 root folder.
+-- Place this file inside PMLLIB\design\functions\ then run in Command Window:
+--   pml rehash all
+--   call !!vfrsupport()
+
+define function !!vfrsupport()
+  import 'VfrPipeSupport.Pdms'
+  handle (1000,0)
+    -- Assembly already imported in this session
+  endhandle
+
+  using namespace 'VfrPipeSupport.Aveva'
+  !app = object SupportAppLauncher()
+  !app.ShowForm()
+endfunction
