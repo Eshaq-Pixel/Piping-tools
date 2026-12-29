@@ -35,8 +35,8 @@ namespace PipingIso.Revit
                 "Create and bind PipingISO shared parameters to Pipes, Fittings & Accessories", "params");
             AddBtn(panelIso, "ExportPcf", "Quick\nPCF", dll, "PipingIso.Revit.ExportPcfCommand",
                 "Quick export ISOGEN PCF files (including VFR Pipe Supports) for all piping lines", "pcf");
-            AddBtn(panelIso, "ExportNwcIfc", "Export\n3D / STEP", dll, "PipingIso.Revit.ExportNwcIfcCommand",
-                "Export individual piping lines separately to Navisworks (NWC), Open BIM (IFC), and STEP (.stp)", "nwcifc");
+            AddBtn(panelIso, "ExportNwcIfc", "Export\nNWC / NWD", dll, "PipingIso.Revit.ExportNwcIfcCommand",
+                "Export piping lines to Navisworks (NWC / NWD) with custom RGB colors by Line Class (Pipe Spec), plus IFC, DWG, SAT & STEP", "nwcifc");
             panelIso.AddSeparator();
             AddBtn(panelIso, "ValveFlangeV2", "Auto Flange\n(Valve)", dll, "PipingIso.Revit.ValveFlangeCommand",
                 "Choose flange type (Weld Neck, Slip-On, Socket, etc.) and click any valve to place companion flanges on both sides", "flange");
@@ -54,6 +54,8 @@ namespace PipingIso.Revit
                 "Open the compact horizontal Pipe Support Options Bar right below Revit's Ribbon (like Modify | Place Pipe) — ideal for single-monitor placement & live editing", "support_gen");
             AddBtn(panelSup, "VfrEditSupportFamilyBtn", "Modify\nSupport", dll, "VfrPipeSupport.Revit.EditSelectedSupportCommand",
                 "Select any placed VFR Pipe Support and edit all parameters live in the top horizontal Modify Bar without blocking the 3D view", "support_edit");
+            AddBtn(panelSup, "VfrAutoTagSupportsBtn", "Auto-Tag\nSupports", dll, "VfrPipeSupport.Revit.AutoTagSupportsCommand",
+                "1-Click collision-free Support Tagging on all placed Pipe Supports in the active Plan, Section, Elevation, or 3D view", "params");
             AddBtn(panelSup, "VfrFullSupportStudioBtn", "Full 4-View\nStudio", dll, "VfrPipeSupport.Revit.OpenFullSupportStudioCommand",
                 "Open the full 4-View Engineering Preview & MTO Studio window", "params");
             AddBtn(panelSup, "VfrExportSupportRfaBtn", "Export .RFA\nFamily", dll, "VfrPipeSupport.Revit.ExportSupportRfaCommand",

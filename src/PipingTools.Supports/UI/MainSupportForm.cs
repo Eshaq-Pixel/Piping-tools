@@ -87,8 +87,15 @@ namespace VfrPipeSupport.UI
         private NumericUpDown _numOvrGap;
         private ComboBox _cmbTrunnionOverride;
 
-        // Live Tag, Engineering Info, Schematic & Script Preview
+        // Live Tag, Smart Tagging Mode, Engineering Info, Schematic & Script Preview
+        private ComboBox _cmbTagMode;
         private TextBox _txtLiveTag;
+        private Button _btnNextFreeSerial;
+        private CheckBox _chkAutoAreaFromPipe;
+        private Button _btnToggle3DTags;
+        private Button _btnSafeDeleteSuppAtta;
+        private bool _3dTagsVisible;
+        private LineClassColorForm _nwdColorForm;
         private Label _lblStdInfo;
         private Label _lblWarnings;
         private SupportSchematicControl _schematic;
@@ -439,19 +446,47 @@ namespace VfrPipeSupport.UI
 
             _btnEditSupportTop = new Button
             {
-                Text = "✏ Edit Support",
-                Width = 98,
+                Text = "✏ Edit",
+                Width = 64,
                 Height = 26,
                 BackColor = Color.FromArgb(109, 40, 217),
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 8.2F, FontStyle.Bold),
+                Font = new Font("Segoe UI", 8.0F, FontStyle.Bold),
                 Visible = (_host is ISupportEditHost)
             };
             _btnEditSupportTop.Click += OnEditExistingSupportClick;
 
+            _btnSafeDeleteSuppAtta = new Button
+            {
+                Text = "🗑 Del ATTA/Sup",
+                Width = 104,
+                Height = 26,
+                BackColor = Color.FromArgb(185, 28, 28),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 7.8F, FontStyle.Bold),
+                Visible = (_host is ISupportEditHost)
+            };
+            _btnSafeDeleteSuppAtta.Click += OnSafeDeleteSupportOrAttaClick;
+
+            _btnToggle3DTags = new Button
+            {
+                Text = "🏷 3D Tags",
+                Width = 78,
+                Height = 26,
+                BackColor = Color.FromArgb(224, 242, 254),
+                ForeColor = Color.FromArgb(3, 105, 161),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 7.8F, FontStyle.Bold),
+                Visible = (_host is ISupportEditHost)
+            };
+            _btnToggle3DTags.Click += OnToggle3DSupportTagsClick;
+
             placeBar.Controls.Add(_btnPick3DPoint);
             placeBar.Controls.Add(_btnEditSupportTop);
+            placeBar.Controls.Add(_btnSafeDeleteSuppAtta);
+            placeBar.Controls.Add(_btnToggle3DTags);
             placeBar.Controls.Add(_chkAutoFollow);
             placeBar.Controls.Add(_chkShow3DAid);
             placeBar.Controls.Add(lblSlide);
@@ -534,16 +569,58 @@ namespace VfrPipeSupport.UI
             _chkReinfPad.CheckedChanged += OnAnyInputChanged;
             _chkCreateAtta = new CheckBox { Text = "Create ATTA on Pipe (Isodraft)", AutoSize = true, Checked = true };
             _chkCreateAtta.CheckedChanged += OnAnyInputChanged;
-            _chkAutoIncSerial = new CheckBox { Text = "Auto-Increment Serial", AutoSize = true, Checked = true };
+            _chkAutoIncSerial = new CheckBox { Text = "Auto++", AutoSize = true, Checked = true, Margin = new Padding(4, 5, 2, 0) };
+            _chkAutoAreaFromPipe = new CheckBox { Text = "Auto Area/#", AutoSize = true, Checked = true, Margin = new Padding(2, 5, 2, 0) };
+
+            _cmbTagMode = new ComboBox
+            {
+                Width = 112,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Margin = new Padding(0, 2, 4, 0)
+            };
+            _cmbTagMode.Items.AddRange(new object[]
+            {
+                "P0206 Coding",
+                "PS-Area-No",
+                "Std-Area-No",
+                "Manual Tag"
+            });
+            _cmbTagMode.SelectedIndex = 0;
+            _cmbTagMode.SelectedIndexChanged += (s, e) =>
+            {
+                bool isManual = (_cmbTagMode.SelectedIndex == 3);
+                _txtLiveTag.ReadOnly = !isManual;
+                _txtLiveTag.BackColor = isManual ? Color.White : (_isEditingExistingInstance ? Color.FromArgb(255, 243, 205) : Color.FromArgb(236, 246, 255));
+                if (!_suppressUpdate) UpdatePreview();
+            };
 
             _txtLiveTag = new TextBox
             {
-                Dock = DockStyle.Fill,
+                Width = 220,
                 ReadOnly = true,
                 BackColor = Color.FromArgb(236, 246, 255),
                 ForeColor = Color.FromArgb(0, 64, 140),
-                Font = new Font("Consolas", 11.5F, FontStyle.Bold)
+                Font = new Font("Consolas", 10.5F, FontStyle.Bold),
+                Margin = new Padding(0, 1, 4, 0)
             };
+            _txtLiveTag.TextChanged += (s, e) =>
+            {
+                if (!_suppressUpdate && _cmbTagMode != null && _cmbTagMode.SelectedIndex == 3)
+                    UpdatePreview();
+            };
+
+            _btnNextFreeSerial = new Button
+            {
+                Text = "🔢 Next Free #",
+                Width = 94,
+                Height = 24,
+                BackColor = Color.FromArgb(224, 242, 254),
+                ForeColor = Color.FromArgb(3, 105, 161),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 7.8F, FontStyle.Bold),
+                Margin = new Padding(2, 1, 4, 0)
+            };
+            _btnNextFreeSerial.Click += (s, e) => SyncNextAvailableSerialForArea(true);
 
             pGrid.Controls.Add(new Label { Text = "Target ZONE:", Anchor = AnchorStyles.Left, AutoSize = true }, 0, 0);
             pGrid.Controls.Add(_cmbZone, 1, 0);
@@ -593,11 +670,21 @@ namespace VfrPipeSupport.UI
             pGrid.Controls.Add(_chkCreateAtta, 4, 4);
             pGrid.SetColumnSpan(_chkCreateAtta, 2);
 
+            var tagStrip = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                WrapContents = false,
+                Margin = new Padding(0)
+            };
+            tagStrip.Controls.Add(_cmbTagMode);
+            tagStrip.Controls.Add(_txtLiveTag);
+            tagStrip.Controls.Add(_btnNextFreeSerial);
+            tagStrip.Controls.Add(_chkAutoIncSerial);
+            tagStrip.Controls.Add(_chkAutoAreaFromPipe);
+
             pGrid.Controls.Add(new Label { Text = "Support Tag:", Anchor = AnchorStyles.Left, AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold) }, 0, 5);
-            pGrid.Controls.Add(_txtLiveTag, 1, 5);
-            pGrid.SetColumnSpan(_txtLiveTag, 3);
-            pGrid.Controls.Add(_chkAutoIncSerial, 4, 5);
-            pGrid.SetColumnSpan(_chkAutoIncSerial, 2);
+            pGrid.Controls.Add(tagStrip, 1, 5);
+            pGrid.SetColumnSpan(tagStrip, 5);
 
             // Manual Override Strip (allows manual H, L, W, T, Gap, Trunnion Q on ANY standard; 0 = PDF Table Auto)
             var ovrBar = new FlowLayoutPanel
@@ -774,10 +861,24 @@ namespace VfrPipeSupport.UI
             };
             _btnExitEditMode.Click += (s, e) => ExitEditMode();
 
+            var btnNwdColors = new Button
+            {
+                Text = "🎨 NWD Line Class Colors",
+                Width = 166,
+                Height = 34,
+                BackColor = Color.FromArgb(3, 105, 161),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.6F, FontStyle.Bold),
+                Visible = (_host is INwdLineClassHost)
+            };
+            btnNwdColors.Click += OnOpenNwdLineClassColorsClick;
+
             actionBar.Controls.Add(btnCreate);
             actionBar.Controls.Add(_btnExitEditMode);
             actionBar.Controls.Add(_btnEditSupportBottom);
             actionBar.Controls.Add(btnMto);
+            actionBar.Controls.Add(btnNwdColors);
             actionBar.Controls.Add(btnExport);
             actionBar.Controls.Add(btnCopy);
             actionBar.Controls.Add(btnConfig);
@@ -1263,6 +1364,16 @@ namespace VfrPipeSupport.UI
                 }
             }
 
+            // Auto-extract AreaNo from Pipe Line Number & auto-pick next free serial so tags never collide!
+            if (!_isEditingExistingInstance && _chkAutoAreaFromPipe != null && _chkAutoAreaFromPipe.Checked &&
+                !string.IsNullOrEmpty(_pipe.PipeName))
+            {
+                string autoArea = SupportCodingEngine.ExtractAreaFromPipeName(_pipe.PipeName, _txtAreaNo.Text);
+                if (!string.IsNullOrEmpty(autoArea))
+                    _txtAreaNo.Text = autoArea;
+                SyncNextAvailableSerialForArea(false);
+            }
+
             _lblPipeStatus.Text = string.Format(CultureInfo.InvariantCulture,
                 "{0} | {1} | Az {2:0.#}° | Slp {3:0.#}° | BOP={4:0}",
                 _pipe.ElementType,
@@ -1354,6 +1465,10 @@ namespace VfrPipeSupport.UI
             if (_cmbTrunnionOverride != null && _cmbTrunnionOverride.SelectedIndex > 0)
                 trunOvr = _cmbTrunnionOverride.SelectedItem.ToString();
 
+            SupportTagNamingMode tagMode = SupportTagNamingMode.StandardP0206;
+            if (_cmbTagMode != null && _cmbTagMode.SelectedIndex >= 0 && _cmbTagMode.SelectedIndex <= 3)
+                tagMode = (SupportTagNamingMode)_cmbTagMode.SelectedIndex;
+
             return new SupportBuildRequest
             {
                 Standard = _selectedStd,
@@ -1361,6 +1476,8 @@ namespace VfrPipeSupport.UI
                 TargetZone = _cmbZone.Text.Trim(),
                 AreaNo = _txtAreaNo.Text.Trim(),
                 SerialNo = _txtSerialNo.Text.Trim(),
+                TagNamingMode = tagMode,
+                CustomTagOverride = (tagMode == SupportTagNamingMode.CustomManual && _txtLiveTag != null) ? _txtLiveTag.Text.Trim() : "",
                 SubType = (_cmbSubType.Enabled && _cmbSubType.SelectedItem != null) ? _cmbSubType.SelectedItem.ToString() : "",
                 FieldMethod = fieldMethod,
                 MaterialCode = matlCode,
@@ -1396,7 +1513,12 @@ namespace VfrPipeSupport.UI
                 var req = CollectRequest();
                 var res = _builder.Build(req, _config, _host.IsE3d);
 
-                _txtLiveTag.Text = res.SupportTag;
+                if (_cmbTagMode == null || _cmbTagMode.SelectedIndex != 3)
+                {
+                    _suppressUpdate = true;
+                    _txtLiveTag.Text = res.SupportTag;
+                    _suppressUpdate = false;
+                }
                 var d = res.ResolvedDimension;
                 string memberText = string.IsNullOrEmpty(d.MemberSize) ? "-" : d.MemberSize + " (" + StructuralProfileTable.Get(d.MemberSize).Designation + ")";
                 string trunText = string.IsNullOrEmpty(d.TrunnionSize) ? "-" : d.TrunnionSize;
@@ -1670,12 +1792,110 @@ namespace VfrPipeSupport.UI
 
         private void IncrementSerial()
         {
-            int n;
-            if (int.TryParse(_txtSerialNo.Text.Trim(), out n))
+            SyncNextAvailableSerialForArea(false);
+        }
+
+        private void SyncNextAvailableSerialForArea(bool scanLiveModelIfConnected)
+        {
+            var existingTags = new List<string>();
+            if (_mtoLedger != null && _mtoLedger.Records != null)
             {
-                int width = Math.Max(3, _txtSerialNo.Text.Trim().Length);
-                _txtSerialNo.Text = (n + 1).ToString().PadLeft(width, '0');
+                foreach (var r in _mtoLedger.Records)
+                {
+                    if (r != null && !string.IsNullOrEmpty(r.SupportTag))
+                        existingTags.Add(r.SupportTag);
+                }
             }
+
+            if (scanLiveModelIfConnected && _host != null && _host.IsConnected)
+            {
+                string scanMsg;
+                var liveRecs = _host.ScanModelSupportsForMto(_cmbZone != null ? _cmbZone.Text.Trim() : "", out scanMsg);
+                if (liveRecs != null)
+                {
+                    foreach (var lr in liveRecs)
+                    {
+                        if (lr != null && !string.IsNullOrEmpty(lr.SupportTag))
+                            existingTags.Add(lr.SupportTag);
+                    }
+                }
+            }
+
+            int width = Math.Max(3, (_txtSerialNo != null ? _txtSerialNo.Text.Trim().Length : 3));
+            string nextSer = SupportCodingEngine.FindNextAvailableSerial(existingTags, _txtAreaNo != null ? _txtAreaNo.Text.Trim() : "100", width);
+
+            // Also ensure it advances past current typed serial if current serial wasn't in ledger yet
+            int curN, nextN;
+            if (int.TryParse(_txtSerialNo != null ? _txtSerialNo.Text.Trim() : "0", out curN) &&
+                int.TryParse(nextSer, out nextN) &&
+                !scanLiveModelIfConnected && curN >= nextN)
+            {
+                nextSer = (curN + 1).ToString(CultureInfo.InvariantCulture).PadLeft(width, '0');
+            }
+
+            bool prevSup = _suppressUpdate;
+            _suppressUpdate = true;
+            if (_txtSerialNo != null) _txtSerialNo.Text = nextSer;
+            _suppressUpdate = prevSup;
+
+            if (!prevSup)
+            {
+                UpdatePreview();
+                if (scanLiveModelIfConnected)
+                    SetStatus("Auto-assigned next unused Serial No [" + nextSer + "] for Area " + _txtAreaNo.Text.Trim() + ".");
+            }
+        }
+
+        private void OnSafeDeleteSupportOrAttaClick(object sender, EventArgs e)
+        {
+            var editHost = _host as ISupportEditHost;
+            if (editHost == null || !_host.IsConnected) return;
+
+            string delTag;
+            string msg;
+            if (editHost.DeleteSelectedSupportOrAtta(out delTag, out msg))
+            {
+                if (!string.IsNullOrEmpty(delTag) && _mtoLedger != null)
+                    _mtoLedger.RemoveByTag(delTag);
+                if (_isEditingExistingInstance && string.Equals(_editingOrigTag, delTag, StringComparison.OrdinalIgnoreCase))
+                    ExitEditMode();
+            }
+            SetStatus(msg);
+        }
+
+        private void OnToggle3DSupportTagsClick(object sender, EventArgs e)
+        {
+            var editHost = _host as ISupportEditHost;
+            if (editHost == null || !_host.IsConnected) return;
+
+            _3dTagsVisible = !_3dTagsVisible;
+            string msg;
+            editHost.Set3DSupportTagsVisible(_3dTagsVisible, _cmbZone != null ? _cmbZone.Text.Trim() : "", out msg);
+            if (_btnToggle3DTags != null)
+            {
+                _btnToggle3DTags.Text = _3dTagsVisible ? "🏷 Hide Tags" : "🏷 3D Tags";
+                _btnToggle3DTags.BackColor = _3dTagsVisible ? Color.FromArgb(22, 163, 74) : Color.FromArgb(224, 242, 254);
+                _btnToggle3DTags.ForeColor = _3dTagsVisible ? Color.White : Color.FromArgb(3, 105, 161);
+            }
+            SetStatus(msg);
+        }
+
+        private void OnOpenNwdLineClassColorsClick(object sender, EventArgs e)
+        {
+            var nwdHost = _host as INwdLineClassHost;
+            if (nwdHost == null) return;
+
+            // Open modelessly in PDMS 12.1 SP4 / E3D so Command.RunInPdms() executes freely without modal loop blocking!
+            if (_nwdColorForm != null && !_nwdColorForm.IsDisposed)
+            {
+                _nwdColorForm.BringToFront();
+                _nwdColorForm.Activate();
+                return;
+            }
+
+            _nwdColorForm = new LineClassColorForm(null, null, nwdHost);
+            _nwdColorForm.FormClosed += (s, args) => { _nwdColorForm = null; };
+            _nwdColorForm.Show(this);
         }
 
         private void SetStatus(string msg)

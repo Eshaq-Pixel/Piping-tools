@@ -34,33 +34,45 @@ namespace VfrPipeSupport.Core.Engine
             sb.AppendLine("$* =======================================================================");
             sb.AppendLine("ONERROR CONTINUE");
 
-            // Remember original pipe element if available
-            if (!string.IsNullOrEmpty(req.Pipe.RefNo))
-                sb.AppendFormat("!origPipeRef = {0}\r\n", req.Pipe.RefNo);
+            // Remember original pipe element if available (NEVER store '=0/0' NULREF from implied TUBI!)
+            if (IsValidPdmsRef(req.Pipe.RefNo))
+                sb.AppendFormat("!origPipeRef = {0}\r\n", req.Pipe.RefNo.Trim());
+            else if (IsValidPdmsRef(req.Pipe.BranchName))
+                sb.AppendFormat("!origPipeRef = {0}\r\n", req.Pipe.BranchName.Trim());
+            else if (IsValidPdmsRef(req.Pipe.PipeName))
+                sb.AppendFormat("!origPipeRef = {0}\r\n", req.Pipe.PipeName.Trim());
             else
                 sb.AppendLine("!origPipeRef = !!CE");
+            sb.AppendLine("HANDLE ANY");
+            sb.AppendLine("  !origPipeRef = !!CE");
+            sb.AppendLine("ENDHANDLE");
             sb.AppendLine("!newAttaRefStr = ''");
 
-            // If updating an existing placed support (Edit Mode), cleanly remove its old ATTA and old STRU first
+            // If updating an existing placed support (Edit Mode), cleanly remove its old ATTA and old STRU first.
+            // IMPORTANT PDMS 12.1 SP4 FIX: Always save & restore owning BRAN after DELETE ATTA so !!CE NEVER stays =0/0!
             bool isReplacingExisting = !string.IsNullOrEmpty(req.ReplaceExistingStruRef) ||
                                        !string.IsNullOrEmpty(req.ReplaceExistingAttaRef) ||
                                        !string.IsNullOrEmpty(req.ReplaceExistingTag);
             if (isReplacingExisting)
             {
                 sb.AppendLine("$* --- Replace Existing Support STRU & Isodraft ATTA (Edit Mode) ---");
-                if (!string.IsNullOrEmpty(req.ReplaceExistingAttaRef))
+                if (IsValidPdmsRef(req.ReplaceExistingAttaRef))
                 {
                     sb.AppendFormat("{0}\r\n", req.ReplaceExistingAttaRef.Trim());
                     sb.AppendLine("HANDLE ANY");
                     sb.AppendLine("ELSEHANDLE NONE");
                     sb.AppendLine("  IF (!!CE.TYPE EQ 'ATTA') THEN");
+                    sb.AppendLine("    !attaBranOwn = !!CE.OWNER");
                     sb.AppendLine("    IF (!origPipeRef EQ !!CE) THEN");
-                    sb.AppendLine("      !origPipeRef = !!CE.OWNER");
+                    sb.AppendLine("      !origPipeRef = !attaBranOwn");
                     sb.AppendLine("    ENDIF");
                     sb.AppendLine("    REM CE");
                     sb.AppendLine("    HANDLE ANY");
                     sb.AppendLine("    ENDHANDLE");
                     sb.AppendLine("    DELETE ATTA");
+                    sb.AppendLine("    HANDLE ANY");
+                    sb.AppendLine("    ENDHANDLE");
+                    sb.AppendLine("    $!attaBranOwn");
                     sb.AppendLine("    HANDLE ANY");
                     sb.AppendLine("    ENDHANDLE");
                     sb.AppendLine("  ENDIF");
@@ -98,8 +110,9 @@ namespace VfrPipeSupport.Core.Engine
                     sb.AppendLine("      HANDLE ANY");
                     sb.AppendLine("      ENDHANDLE");
                     sb.AppendFormat("      IF (!oaStex EQ '{0}') THEN\r\n", EscapePdms(oldAttaTag));
+                    sb.AppendLine("        !oaBranOwn = !oad.OWNER");
                     sb.AppendLine("        IF (!origPipeRef EQ !oad) THEN");
-                    sb.AppendLine("          !origPipeRef = !oad.OWNER");
+                    sb.AppendLine("          !origPipeRef = !oaBranOwn");
                     sb.AppendLine("        ENDIF");
                     sb.AppendLine("        $!oad");
                     sb.AppendLine("        REM CE");
@@ -108,22 +121,29 @@ namespace VfrPipeSupport.Core.Engine
                     sb.AppendLine("        DELETE ATTA");
                     sb.AppendLine("        HANDLE ANY");
                     sb.AppendLine("        ENDHANDLE");
+                    sb.AppendLine("        $!oaBranOwn");
+                    sb.AppendLine("        HANDLE ANY");
+                    sb.AppendLine("        ENDHANDLE");
                     sb.AppendLine("      ENDIF");
                     sb.AppendLine("    ENDDO");
                     sb.AppendLine("  ENDHANDLE");
                     sb.AppendLine("ENDHANDLE");
                 }
 
-                if (!string.IsNullOrEmpty(req.ReplaceExistingStruRef))
+                if (IsValidPdmsRef(req.ReplaceExistingStruRef))
                 {
                     sb.AppendFormat("{0}\r\n", req.ReplaceExistingStruRef.Trim());
                     sb.AppendLine("HANDLE ANY");
                     sb.AppendLine("ELSEHANDLE NONE");
                     sb.AppendLine("  IF (!!CE.TYPE EQ 'STRU') THEN");
+                    sb.AppendLine("    !struZoneOwn = !!CE.OWNER");
                     sb.AppendLine("    REM CE");
                     sb.AppendLine("    HANDLE ANY");
                     sb.AppendLine("    ENDHANDLE");
                     sb.AppendLine("    DELETE STRU");
+                    sb.AppendLine("    HANDLE ANY");
+                    sb.AppendLine("    ENDHANDLE");
+                    sb.AppendLine("    $!struZoneOwn");
                     sb.AppendLine("    HANDLE ANY");
                     sb.AppendLine("    ENDHANDLE");
                     sb.AppendLine("  ENDIF");
@@ -348,7 +368,7 @@ namespace VfrPipeSupport.Core.Engine
                 }
             }
 
-            // 3. Create ATTA on Pipe Branch for Isodraft Tagging
+            // 3. Create ATTA on Pipe Branch for Isodraft Tagging (safely resolving PIPE/TUBI -> owning BRAN so =0/0 never occurs)
             if (req.CreateAttaForIsodraft)
             {
                 sb.AppendLine("$* --- Create Isodraft Attachment Point (ATTA) on Pipe ---");
@@ -356,8 +376,19 @@ namespace VfrPipeSupport.Core.Engine
                 sb.AppendLine("HANDLE ANY");
                 sb.AppendLine("  $* No active pipe element for ATTA creation");
                 sb.AppendLine("ELSEHANDLE NONE");
+                sb.AppendLine("  IF (!!CE.TYPE EQ 'PIPE') THEN");
+                sb.AppendLine("    !firstBr = !!CE.MEMBERS[1]");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("    ELSEHANDLE NONE");
+                sb.AppendLine("      $!firstBr");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("  ELSEIF (!!CE.TYPE EQ 'TUBI') THEN");
+                sb.AppendLine("    OWNER");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("  ENDIF");
                 sb.AppendLine("  !ceType = !!CE.TYPE");
-                sb.AppendLine("  IF (!ceType EQ 'BRAN' OR !ceType EQ 'TUBI' OR !ceType EQ 'ELBO' OR !ceType EQ 'BEND' OR !ceType EQ 'FLAN' OR !ceType EQ 'VALV' OR !ceType EQ 'TEE' OR !ceType EQ 'REDU' OR !ceType EQ 'ATTA') THEN");
+                sb.AppendLine("  IF (!ceType EQ 'BRAN' OR !ceType EQ 'ELBO' OR !ceType EQ 'BEND' OR !ceType EQ 'FLAN' OR !ceType EQ 'VALV' OR !ceType EQ 'TEE' OR !ceType EQ 'REDU' OR !ceType EQ 'ATTA') THEN");
                 sb.AppendLine("    NEW ATTA");
                 sb.AppendLine("    HANDLE ANY");
                 sb.AppendLine("      $* Could not insert ATTA directly under CE");
@@ -543,6 +574,18 @@ namespace VfrPipeSupport.Core.Engine
 
             if (!any) return fallback;
             return new Vector3D(0.5 * (minX + maxX), 0.5 * (minY + maxY), 0.5 * (minZ + maxZ));
+        }
+
+        private static bool IsValidPdmsRef(string r)
+        {
+            if (string.IsNullOrEmpty(r)) return false;
+            string t = r.Trim();
+            if (t.Length == 0) return false;
+            if (t == "=0/0" || t.StartsWith("=0/", StringComparison.Ordinal) ||
+                string.Equals(t, "NULREF", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(t, "UNSET", StringComparison.OrdinalIgnoreCase))
+                return false;
+            return t.StartsWith("=") || t.StartsWith("/");
         }
 
         private static string EscapePdms(string s)

@@ -28,6 +28,7 @@ namespace PipingTools.Tests
             VerifyDuctAndPipeHydraulics();
             VerifyDuctAndPipe3DStress();
             VerifyPdmsPlacedSupportEditAndReplacement();
+            VerifyAttaNulrefFixSmartTaggingAndLineClassColors();
 
             Console.WriteLine();
             Console.WriteLine("======================================================================");
@@ -364,6 +365,86 @@ namespace PipingTools.Tests
             Assert(legRf7 != null && legRf7.Standard.Code == "RF7" && legRf7.AreaNo == "300" &&
                    legRf7.SerialNo == "007" && Math.Abs(legRf7.HeightH - 750.0) < 1.5,
                 $"Legacy standing support RF7-8-300-007 recovers Area=300, Serial=007 & HeightH=750mm from 3D Z-extents (actual={legRf7?.HeightH:F1}mm)");
+        }
+
+        private static void VerifyAttaNulrefFixSmartTaggingAndLineClassColors()
+        {
+            Console.WriteLine("\n--- [Suite 6] Verifying PDMS =0/0 ATTA Fix, Smart Auto-Area/Serial Tagging & NWD Line Class Colors ---");
+
+            var repo = new VfrPipeSupport.Core.Data.StandardSupportRepository();
+            var builder = new VfrPipeSupport.Core.Engine.SupportGeometryBuilder(repo);
+            var cfg = new VfrPipeSupport.Core.Models.SupportConfig();
+
+            // 1. Verify PDMS =0/0 NULREF protection when pipe RefNo came from an implied TUBI ("=0/0")
+            var tubiReq = new VfrPipeSupport.Core.Models.SupportBuildRequest
+            {
+                Standard = repo.GetByCode("GS6"),
+                Pipe = new VfrPipeSupport.Core.Models.PipeContext
+                {
+                    RefNo = "=0/0", // Implied TUBI NULREF that previously caused (2,115) =0/0 error!
+                    BranchName = "/100-P-6001-B1",
+                    PipeName = "/100-P-6001-A1A",
+                    NpsSize = "6\"",
+                    PipeOdMm = 168.3,
+                    Position = new VfrPipeSupport.Core.Models.Vector3D(1000, 2000, 3000),
+                    Direction = new VfrPipeSupport.Core.Models.Vector3D(1, 0, 0)
+                },
+                ReplaceExistingAttaRef = "=16384/7777",
+                ReplaceExistingStruRef = "=16384/7770",
+                ReplaceExistingTag = "GS6B-6-100-001",
+                CreateAttaForIsodraft = true
+            };
+            var tubiRes = builder.Build(tubiReq, cfg, false);
+            Assert(!tubiRes.GeneratedScript.Contains("= =0/0") && tubiRes.GeneratedScript.Contains("!origPipeRef = /100-P-6001-B1"),
+                "PdmsCommandGenerator rejects '=0/0' NULREF and falls back cleanly to owning Branch");
+            Assert(tubiRes.GeneratedScript.Contains("$!attaBranOwn") && tubiRes.GeneratedScript.Contains("$!oaBranOwn"),
+                "PdmsCommandGenerator restores owning BRAN immediately after DELETE ATTA so !!CE never stays =0/0");
+
+            // 2. Verify Smart Support Tagging (Auto-Area from Line Name, Next Free Serial & Custom Tag Modes)
+            Assert(VfrPipeSupport.Core.Engine.SupportCodingEngine.ExtractAreaFromPipeName("/204-P-6001-A1A", "100") == "204",
+                "ExtractAreaFromPipeName extracts Unit/Area '204' from '/204-P-6001-A1A'");
+            Assert(VfrPipeSupport.Core.Engine.SupportCodingEngine.ExtractAreaFromPipeName("/6\"-CW-3105-B1B", "100") == "310",
+                "ExtractAreaFromPipeName extracts Area '310' from '/6\"-CW-3105-B1B'");
+
+            var existingTags = new[] { "GS6A-4-204-001", "S1-6-204-004K-b", "AS8A-8-100-019" };
+            string next204 = VfrPipeSupport.Core.Engine.SupportCodingEngine.FindNextAvailableSerial(existingTags, "204", 3);
+            Assert(next204 == "005", $"FindNextAvailableSerial skips used serials in Area 204 and returns '005' (actual='{next204}')");
+
+            tubiReq.AreaNo = "204";
+            tubiReq.SerialNo = next204;
+            tubiReq.TagNamingMode = VfrPipeSupport.Core.Models.SupportTagNamingMode.CompactAreaSerial;
+            Assert(VfrPipeSupport.Core.Engine.SupportCodingEngine.GenerateTag(tubiReq) == "PS-204-005",
+                "CompactAreaSerial mode formats tag as 'PS-204-005'");
+
+            tubiReq.TagNamingMode = VfrPipeSupport.Core.Models.SupportTagNamingMode.CustomManual;
+            tubiReq.CustomTagOverride = "SUP-AREA2-SPECIAL-09";
+            Assert(VfrPipeSupport.Core.Engine.SupportCodingEngine.GenerateTag(tubiReq) == "SUP-AREA2-SPECIAL-09",
+                "CustomManual mode honors user-typed custom tag override");
+
+            // 3. Verify Line Class (Pipe Spec / PSPEC) Extraction & Navisworks Color Profile Generation
+            Assert(VfrPipeSupport.Core.Engine.LineClassColorManager.ExtractLineClass("/PIPING-SPECS/A1A", "/6\"-P-1001", "") == "A1A",
+                "ExtractLineClass extracts leaf class 'A1A' from PDMS PSPEC '/PIPING-SPECS/A1A'");
+            Assert(VfrPipeSupport.Core.Engine.LineClassColorManager.ExtractLineClass("", "8\"-HC-2015-B2C-H50", "") == "B2C",
+                "ExtractLineClass parses EPC Line Class 'B2C' from line number '8\"-HC-2015-B2C-H50'");
+            Assert(VfrPipeSupport.Core.Engine.LineClassColorManager.ExtractLineClass("", "100-P-150CS-BW-001", "") == "150CS",
+                "ExtractLineClass parses Line Class '150CS' from '100-P-150CS-BW-001'");
+
+            string tmpCfg = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "test_lineclass_colors.cfg");
+            string tmpXml = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "test_navis_profiler.xml");
+            var cmap = new Dictionary<string, VfrPipeSupport.Core.Engine.LineClassRgb>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["A1A"] = new VfrPipeSupport.Core.Engine.LineClassRgb(20, 120, 240),
+                ["B2C"] = new VfrPipeSupport.Core.Engine.LineClassRgb(235, 75, 25)
+            };
+            VfrPipeSupport.Core.Engine.LineClassColorManager.SaveColors(cmap, tmpCfg);
+            var loadedMap = VfrPipeSupport.Core.Engine.LineClassColorManager.LoadSavedColors(tmpCfg);
+            Assert(loadedMap.ContainsKey("A1A") && loadedMap["A1A"].R == 20 && loadedMap["B2C"].G == 75,
+                "LineClassColorManager saves and reloads custom Line Class RGB colors losslessly");
+
+            VfrPipeSupport.Core.Engine.LineClassColorManager.WriteNavisworksAppearanceProfilerXml(tmpXml, loadedMap);
+            string xmlText = System.IO.File.ReadAllText(tmpXml);
+            Assert(xmlText.Contains("LineClass_A1A") && xmlText.Contains("LineClass_B2C"),
+                "WriteNavisworksAppearanceProfilerXml writes valid Navisworks appearance definitions for each Line Class");
         }
 
         private static void Assert(bool cond, string msg)

@@ -27,6 +27,12 @@ define function !!vfrsupportpickcb(!pickRet is ANY)
   !refStr = !ce.ref.string()
   handle any
   endhandle
+  if (!ce.type eq 'TUBI' or !refStr eq '=0/0') then
+    !refStr = !ce.owner.ref.string()
+    handle any
+      !refStr = ''
+    endhandle
+  endif
   !lines.append('REF=' + !refStr)
   !lines.append('TYPE=' + !ce.type)
   !lines.append('NAME=' + !ce.name)

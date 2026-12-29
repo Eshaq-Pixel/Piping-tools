@@ -23,7 +23,7 @@ namespace VfrPipeSupport.Aveva
     /// Features: live CurrentElementChanged auto-sync, type-safe PML2 bore/OD/direction reader,
     /// native EDG 3D point-on-pipe interactive picker, live 3D Aid crosshair preview, and last-support nudge.
     /// </summary>
-    public class AvevaHostBridge : IHostBridge, ISupportEditHost
+    public class AvevaHostBridge : IHostBridge, ISupportEditHost, INwdLineClassHost
     {
         private bool _liveTrackingEnabled;
         private bool _isInternalBusy;
@@ -33,6 +33,7 @@ namespace VfrPipeSupport.Aveva
         private string _lastCreatedAttaRef = "";
         private Vector3D _lastCreatedPivot = new Vector3D(0, 0, 0);
         private string _lastTrackedRef = "";
+        private System.Windows.Forms.Timer _ceDebounceTimer;
 
         public event Action<PipeContext, string> ActivePipeChanged;
         public event Action<SupportBuildRequest, string> ExistingSupportLoadedForEdit;
@@ -89,9 +90,19 @@ namespace VfrPipeSupport.Aveva
             {
 #if !AVEVA_E3D
                 if (enabled)
+                {
+                    if (_ceDebounceTimer == null)
+                    {
+                        _ceDebounceTimer = new System.Windows.Forms.Timer { Interval = 180 };
+                        _ceDebounceTimer.Tick += OnDebouncedCeTimerTick;
+                    }
                     CurrentElement.CurrentElementChanged += OnPdmsCurrentElementChanged;
+                }
                 else
+                {
                     CurrentElement.CurrentElementChanged -= OnPdmsCurrentElementChanged;
+                    if (_ceDebounceTimer != null) _ceDebounceTimer.Stop();
+                }
 #endif
             }
             catch
@@ -114,10 +125,12 @@ namespace VfrPipeSupport.Aveva
                     if (et != null)
                     {
                         string tn = et.ToString().ToUpperInvariant();
+                        // IMPORTANT: Exclude ATTA so clicking or deleting a support ATTA in PDMS Design Explorer
+                        // never triggers auto-follow macro execution mid-delete!
                         return tn.Contains("PIPE") || tn.Contains("BRAN") || tn.Contains("TUB") ||
                                tn.Contains("ELBO") || tn.Contains("BEND") || tn.Contains("TEE") ||
                                tn.Contains("REDU") || tn.Contains("VALV") || tn.Contains("FLAN") ||
-                               tn.Contains("ATTA") || tn.Contains("INST") || tn.Contains("GASK") ||
+                               tn.Contains("INST") || tn.Contains("GASK") ||
                                tn.Contains("OLET") || tn.Contains("CAP") || tn.Contains("FILT") ||
                                tn.Contains("PCOM") || tn.Contains("WELD") || tn.Contains("COUP") ||
                                tn.Contains("UNIO") || tn.Contains("TRAP") || tn.Contains("VENT");
@@ -135,16 +148,52 @@ namespace VfrPipeSupport.Aveva
             if (!_liveTrackingEnabled || _isInternalBusy) return;
             try
             {
-                if (e != null && e.Element != null && !e.Element.IsNull)
+                // CRITICAL FIX for PDMS (2,115) "=0/0" error on ATTA/element delete:
+                // When PDMS deletes an ATTA/element, CurrentElement briefly transitions through =0/0 (IsNull == true)
+                // while PDMS's own %PDMSUI% delete macro is still running END/NEXT/LAST!
+                // NEVER execute any PML macro when Element is null, IsNull, or =0/0!
+                if (e == null || e.Element == null || e.Element.IsNull)
                 {
-                    string refKey = e.Element.ToString();
-                    if (string.Equals(refKey, _lastTrackedRef, StringComparison.OrdinalIgnoreCase))
-                        return;
-                    _lastTrackedRef = refKey;
-
-                    if (!IsLikelyPipingElement(e.Element))
-                        return;
+                    if (_ceDebounceTimer != null) _ceDebounceTimer.Stop();
+                    return;
                 }
+
+                string refKey = e.Element.ToString();
+                if (string.IsNullOrEmpty(refKey) || refKey == "=0/0" || refKey.StartsWith("=0/", StringComparison.Ordinal))
+                {
+                    if (_ceDebounceTimer != null) _ceDebounceTimer.Stop();
+                    return;
+                }
+
+                if (string.Equals(refKey, _lastTrackedRef, StringComparison.OrdinalIgnoreCase))
+                    return;
+                _lastTrackedRef = refKey;
+
+                if (!IsLikelyPipingElement(e.Element))
+                    return;
+
+                // Debounce macro execution on WinForms message loop so PDMS's internal UI macro completes 100% first
+                if (_ceDebounceTimer != null)
+                {
+                    _ceDebounceTimer.Stop();
+                    _ceDebounceTimer.Start();
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void OnDebouncedCeTimerTick(object sender, EventArgs e)
+        {
+            if (_ceDebounceTimer != null) _ceDebounceTimer.Stop();
+            if (!_liveTrackingEnabled || _isInternalBusy) return;
+            try
+            {
+                if (CurrentElement.Element == null || CurrentElement.Element.IsNull)
+                    return;
+                if (!IsLikelyPipingElement(CurrentElement.Element))
+                    return;
 
                 string msg;
                 PipeContext ctx = ReadCurrentPipe(out msg);
@@ -177,6 +226,12 @@ namespace VfrPipeSupport.Aveva
                 sb.AppendLine("!refStr = !ce.ref.string()");
                 sb.AppendLine("HANDLE ANY");
                 sb.AppendLine("ENDHANDLE");
+                sb.AppendLine("IF (!ce.type EQ 'TUBI' OR !refStr EQ '=0/0') THEN");
+                sb.AppendLine("  !refStr = !ce.owner.ref.string()");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    !refStr = ''");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("ENDIF");
                 sb.AppendLine("!lines.Append('REF=' + !refStr)");
                 sb.AppendLine("!lines.Append('TYPE=' + !ce.type)");
                 sb.AppendLine("!lines.Append('NAME=' + !ce.name)");
@@ -511,9 +566,13 @@ namespace VfrPipeSupport.Aveva
                 }
             }
 
+            string rawRef = Get(dict, "REF");
+            if (rawRef == "=0/0" || rawRef.StartsWith("=0/", StringComparison.Ordinal))
+                rawRef = Get(dict, "BRAN");
+
             var ctx = new PipeContext
             {
-                RefNo = Get(dict, "REF"),
+                RefNo = rawRef,
                 ElementType = ceType,
                 ElementName = Get(dict, "NAME"),
                 PipeName = pipeName,
@@ -682,6 +741,765 @@ namespace VfrPipeSupport.Aveva
             {
             }
         }
+
+        /// <summary>
+        /// Safely deletes either a selected Isodraft ATTA on a pipe OR a selected VFR Pipe Support STRU (and its linked ATTA),
+        /// immediately stepping !!CE back to the owning BRAN / ZONE so PDMS NEVER hits =0/0 ("(2,115) END/NEXT/LAST illegal for =0/0").
+        /// </summary>
+        public bool DeleteSelectedSupportOrAtta(out string deletedTag, out string statusMessage)
+        {
+            deletedTag = "";
+            statusMessage = "";
+            try
+            {
+                string outPath = Path.Combine(Path.GetTempPath(), "vfr_ps_safe_del.txt");
+                string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_safe_del.mac");
+                if (File.Exists(outPath)) File.Delete(outPath);
+                string pmlOut = outPath.Replace("\\", "/");
+
+                var sb = new StringBuilder();
+                sb.AppendLine("ONERROR CONTINUE");
+                sb.AppendLine("!out = object ARRAY()");
+                sb.AppendLine("!cur = !!CE");
+                sb.AppendLine("!curType = ''");
+                sb.AppendLine("!curType = !cur.type");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("  !curType = ''");
+                sb.AppendLine("ENDHANDLE");
+
+                // Case 1: User selected an ATTA directly on a Pipe Branch -> delete ATTA cleanly & step CE to owning BRAN
+                sb.AppendLine("IF (!curType EQ 'ATTA') THEN");
+                sb.AppendLine("  !bOwn = !cur.owner");
+                sb.AppendLine("  !st = ''");
+                sb.AppendLine("  !st = !cur.stex");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    !st = !cur.name");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  REM CE");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  DELETE ATTA");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  $!bOwn");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !out.append('RESULT=ATTA')");
+                sb.AppendLine("  !out.append('TAG=' + !st)");
+                sb.AppendLine("ELSE");
+                // Case 2: Climb up to owning VFR Support STRU -> delete linked ATTA (if any) + delete STRU & step CE to ZONE
+                sb.AppendLine("  !foundStru = FALSE");
+                sb.AppendLine("  !struEl = !cur");
+                sb.AppendLine("  DO !step FROM 1 TO 8");
+                sb.AppendLine("    !ct = ''");
+                sb.AppendLine("    !ct = !cur.type");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      BREAK");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    IF (!ct EQ 'STRU') THEN");
+                sb.AppendLine("      !struEl = !cur");
+                sb.AppendLine("      !foundStru = TRUE");
+                sb.AppendLine("      BREAK");
+                sb.AppendLine("    ENDIF");
+                sb.AppendLine("    IF (!ct EQ 'ZONE' OR !ct EQ 'SITE' OR !ct EQ 'WORL') THEN");
+                sb.AppendLine("      BREAK");
+                sb.AppendLine("    ENDIF");
+                sb.AppendLine("    !cur = !cur.owner");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      BREAK");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("  ENDDO");
+
+                sb.AppendLine("  IF (!foundStru) THEN");
+                sb.AppendLine("    $!struEl");
+                sb.AppendLine("    !sPurp = ''");
+                sb.AppendLine("    !sPurp = !struEl.purpose.string().upcase()");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    !sDesc = ''");
+                sb.AppendLine("    !sDesc = !struEl.description");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    IF (!sPurp NEQ 'SUPP' AND !sDesc.match('|') EQ 0) THEN");
+                sb.AppendLine("      !out.append('RESULT=NOT_SUPP')");
+                sb.AppendLine("    ELSE");
+                sb.AppendLine("      !sName = !struEl.name");
+                sb.AppendLine("      !zOwn = !struEl.owner");
+                sb.AppendLine("      !out.append('RESULT=STRU')");
+                sb.AppendLine("      !out.append('NAME=' + !sName)");
+                sb.AppendLine("      !out.append('DESC=' + !sDesc)");
+                sb.AppendLine("      REM CE");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("      DELETE STRU");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("      $!zOwn");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("    ENDIF");
+                sb.AppendLine("  ELSE");
+                sb.AppendLine("    !out.append('RESULT=NONE')");
+                sb.AppendLine("    !out.append('TYPE=' + !curType)");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("ENDIF");
+
+                sb.AppendFormat("!f = object FILE('{0}')\r\n", pmlOut);
+                sb.AppendLine("!f.writefile('OVERWRITE', !out)");
+
+                _isInternalBusy = true;
+                try
+                {
+                    File.WriteAllText(macPath, sb.ToString(), Encoding.ASCII);
+                    RunMacroFile(macPath);
+                }
+                finally
+                {
+                    _isInternalBusy = false;
+                }
+
+                if (!File.Exists(outPath))
+                {
+                    statusMessage = "Delete command did not return status from " + HostName + ".";
+                    return false;
+                }
+
+                var d = ParseKeyValues(File.ReadAllLines(outPath));
+                string resKind = Get(d, "RESULT");
+                if (resKind == "ATTA")
+                {
+                    deletedTag = Get(d, "TAG");
+                    statusMessage = "Deleted support pipe attachment (ATTA" + (!string.IsNullOrEmpty(deletedTag) ? " '" + deletedTag + "'" : "") + ") cleanly without =0/0 error.";
+                    return true;
+                }
+                if (resKind == "STRU")
+                {
+                    string sName = Get(d, "NAME").TrimStart('/');
+                    string sDesc = Get(d, "DESC");
+                    deletedTag = sName;
+                    string pipeName = "";
+                    if (!string.IsNullOrEmpty(sDesc) && sDesc.IndexOf('|') >= 0)
+                    {
+                        string[] dp = sDesc.Split('|');
+                        if (dp.Length >= 1 && !string.IsNullOrEmpty(dp[0].Trim())) deletedTag = dp[0].Trim();
+                        if (dp.Length >= 4) pipeName = dp[3].Trim();
+                    }
+
+                    // Also remove linked ATTA on host pipe if present
+                    if (!string.IsNullOrEmpty(pipeName) && pipeName.StartsWith("/") && !string.IsNullOrEmpty(deletedTag))
+                    {
+                        DeleteLinkedAttaByTag(pipeName, deletedTag);
+                    }
+
+                    statusMessage = "Deleted support [" + deletedTag + "] (and its linked pipe ATTA) cleanly.";
+                    return true;
+                }
+
+                statusMessage = "Select a Support (STRU/member) or Support Attachment (ATTA) in PDMS first to delete it.";
+                return false;
+            }
+            catch (Exception ex)
+            {
+                statusMessage = "Safe delete error: " + ex.Message;
+                return false;
+            }
+        }
+
+        private void DeleteLinkedAttaByTag(string pipeName, string supportTag)
+        {
+            try
+            {
+                string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_del_linked_atta.mac");
+                string safeTag = supportTag.Replace("'", "''");
+                var sb = new StringBuilder();
+                sb.AppendLine("ONERROR CONTINUE");
+                sb.AppendLine("!savedCe = !!CE");
+                sb.AppendFormat("{0}\r\n", pipeName);
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ELSEHANDLE NONE");
+                sb.AppendLine("  VAR !attas COLLECT ALL ATTA FOR CE");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    !attas = object ARRAY()");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  DO !a VALUES !attas");
+                sb.AppendLine("    !ad = !a.dbref()");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      SKIP");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    !st = ''");
+                sb.AppendLine("    !st = !ad.stex");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendFormat("    IF (!st EQ '{0}') THEN\r\n", safeTag);
+                sb.AppendLine("      !bOwn = !ad.owner");
+                sb.AppendLine("      $!ad");
+                sb.AppendLine("      REM CE");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("      DELETE ATTA");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("      $!bOwn");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("    ENDIF");
+                sb.AppendLine("  ENDDO");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendLine("$!savedCe");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+
+                _isInternalBusy = true;
+                try
+                {
+                    File.WriteAllText(macPath, sb.ToString(), Encoding.ASCII);
+                    RunMacroFile(macPath);
+                }
+                finally
+                {
+                    _isInternalBusy = false;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        /// <summary>
+        /// Displays or clears floating 3D Support Tag Callouts (AID NUMBER 9877) above all placed pipe supports in PDMS / E3D.
+        /// </summary>
+        public bool Set3DSupportTagsVisible(bool visible, string targetZone, out string statusMessage)
+        {
+            try
+            {
+                string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_3d_tags.mac");
+                var sb = new StringBuilder();
+                sb.AppendLine("ONERROR CONTINUE");
+                sb.AppendLine("AID CLEAR ALL 9877");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+
+                if (!visible)
+                {
+                    _isInternalBusy = true;
+                    try
+                    {
+                        File.WriteAllText(macPath, sb.ToString(), Encoding.ASCII);
+                        RunMacroFile(macPath);
+                    }
+                    finally
+                    {
+                        _isInternalBusy = false;
+                    }
+                    statusMessage = "Cleared 3D Support Tag callouts in " + HostName + ".";
+                    return true;
+                }
+
+                string rawZone = (targetZone ?? "").Trim();
+                bool allZones = string.IsNullOrEmpty(rawZone) ||
+                                string.Equals(rawZone, "(All Zones)", StringComparison.OrdinalIgnoreCase);
+                string zoneScope = allZones ? "" : (rawZone.StartsWith("/") ? rawZone : "/" + rawZone);
+
+                sb.AppendLine("!savedCe = !!CE");
+                sb.AppendLine("!strus = object ARRAY()");
+                if (!allZones)
+                {
+                    sb.AppendFormat("{0}\r\n", zoneScope);
+                    sb.AppendLine("HANDLE ANY");
+                    sb.AppendLine("  VAR !strus COLLECT ALL STRU WITH (PURP EQ SUPP)");
+                    sb.AppendLine("  HANDLE ANY");
+                    sb.AppendLine("    !strus = object ARRAY()");
+                    sb.AppendLine("  ENDHANDLE");
+                    sb.AppendLine("ELSEHANDLE NONE");
+                    sb.AppendLine("  VAR !strus COLLECT ALL STRU FOR CE");
+                    sb.AppendLine("  HANDLE ANY");
+                    sb.AppendLine("    !strus = object ARRAY()");
+                    sb.AppendLine("  ENDHANDLE");
+                    sb.AppendLine("ENDHANDLE");
+                }
+                else
+                {
+                    sb.AppendLine("VAR !strus COLLECT ALL STRU WITH (PURP EQ SUPP)");
+                    sb.AppendLine("HANDLE ANY");
+                    sb.AppendLine("  VAR !strus COLLECT ALL STRU");
+                    sb.AppendLine("  HANDLE ANY");
+                    sb.AppendLine("    !strus = object ARRAY()");
+                    sb.AppendLine("  ENDHANDLE");
+                    sb.AppendLine("ENDHANDLE");
+                }
+
+                sb.AppendLine("DO !s VALUES !strus");
+                sb.AppendLine("  !sd = !s.dbref()");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    SKIP");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !sPurp = ''");
+                sb.AppendLine("  !sPurp = !sd.purpose.string().upcase()");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !sDesc = ''");
+                sb.AppendLine("  !sDesc = !sd.description");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  IF (!sPurp NEQ 'SUPP' AND !sDesc.match('|') EQ 0) THEN");
+                sb.AppendLine("    SKIP");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("  !sp = !sd.position.wrt(WORLD)");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    SKIP");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !lbl = !sd.name.after('/')");
+                sb.AppendLine("  IF (!sDesc.match('|') GT 0) THEN");
+                sb.AppendLine("    !lbl = !sDesc.before('|').trim()");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("  !lbl = !lbl.replace('''', '')");
+                sb.AppendLine("  !eS = !sp.east.string()");
+                sb.AppendLine("  !nS = !sp.north.string()");
+                sb.AppendLine("  !u1S = !sp.up.string()");
+                sb.AppendLine("  !u2S = (!sp.up + 300).string()");
+                sb.AppendLine("  AID LINE NUMBER 9877 E $!eS N $!nS U $!u1S TO E $!eS N $!nS U $!u2S");
+                sb.AppendLine("  AID TEXT NUMBER 9877 '$!lbl' AT E $!eS N $!nS U $!u2S");
+                sb.AppendLine("ENDDO");
+                sb.AppendLine("$!savedCe");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+
+                _isInternalBusy = true;
+                try
+                {
+                    File.WriteAllText(macPath, sb.ToString(), Encoding.ASCII);
+                    RunMacroFile(macPath);
+                }
+                finally
+                {
+                    _isInternalBusy = false;
+                }
+
+                statusMessage = "Displayed 3D Support Tag callouts above all supports in " + (allZones ? "MDB" : zoneScope) + ".";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                statusMessage = "3D tag display error: " + ex.Message;
+                return false;
+            }
+        }
+
+        #region INwdLineClassHost (Color Pipes by Line Class / PSPEC & Export Colored RVM / NWD)
+
+        public List<string> GetAvailablePipingSites()
+        {
+            var sites = new List<string>();
+            try
+            {
+                string outPath = Path.Combine(Path.GetTempPath(), "vfr_ps_sites.txt");
+                string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_sites.mac");
+                if (File.Exists(outPath)) File.Delete(outPath);
+                string pmlOut = outPath.Replace("\\", "/");
+
+                var sb = new StringBuilder();
+                sb.AppendLine("ONERROR CONTINUE");
+                sb.AppendLine("!arr = object ARRAY()");
+                sb.AppendLine("VAR !sList COLLECT ALL SITE");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("  !sList = object ARRAY()");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendLine("DO !s VALUES !sList");
+                sb.AppendLine("  !sd = !s.dbref()");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    SKIP");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !sn = !sd.name");
+                sb.AppendLine("  IF (!sn.length() GT 1) THEN");
+                sb.AppendLine("    !arr.append(!sn)");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("ENDDO");
+                sb.AppendFormat("!f = object FILE('{0}')\r\n", pmlOut);
+                sb.AppendLine("!f.writefile('OVERWRITE', !arr)");
+
+                _isInternalBusy = true;
+                try
+                {
+                    File.WriteAllText(macPath, sb.ToString(), Encoding.ASCII);
+                    RunMacroFile(macPath);
+                }
+                finally
+                {
+                    _isInternalBusy = false;
+                }
+
+                if (File.Exists(outPath))
+                {
+                    foreach (string line in File.ReadAllLines(outPath))
+                    {
+                        string t = line.Trim();
+                        if (t.StartsWith("/") && !sites.Contains(t))
+                            sites.Add(t);
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return sites;
+        }
+
+        public List<ScannedPipeLineClassItem> ScanPipingLineClasses(string siteScope, out string statusMessage)
+        {
+            var list = new List<ScannedPipeLineClassItem>();
+            try
+            {
+                string outPath = Path.Combine(Path.GetTempPath(), "vfr_ps_pipe_classes.txt");
+                string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_pipe_classes.mac");
+                if (File.Exists(outPath)) File.Delete(outPath);
+                string pmlOut = outPath.Replace("\\", "/");
+
+                string cleanSite = (siteScope ?? "").Trim();
+                bool allSites = string.IsNullOrEmpty(cleanSite) || cleanSite.StartsWith("(");
+                if (!allSites && !cleanSite.StartsWith("/")) cleanSite = "/" + cleanSite;
+
+                var sb = new StringBuilder();
+                sb.AppendLine("ONERROR CONTINUE");
+                sb.AppendLine("!savedCe = !!CE");
+                sb.AppendLine("!out = object ARRAY()");
+                sb.AppendLine("!pipes = object ARRAY()");
+                if (!allSites)
+                {
+                    sb.AppendFormat("{0}\r\n", cleanSite);
+                    sb.AppendLine("HANDLE ANY");
+                    sb.AppendLine("  !pipes = object ARRAY()");
+                    sb.AppendLine("ELSEHANDLE NONE");
+                    sb.AppendLine("  VAR !pipes COLLECT ALL PIPE FOR CE");
+                    sb.AppendLine("  HANDLE ANY");
+                    sb.AppendLine("    !pipes = object ARRAY()");
+                    sb.AppendLine("  ENDHANDLE");
+                    sb.AppendLine("ENDHANDLE");
+                }
+                else
+                {
+                    sb.AppendLine("VAR !pipes COLLECT ALL PIPE");
+                    sb.AppendLine("HANDLE ANY");
+                    sb.AppendLine("  !pipes = object ARRAY()");
+                    sb.AppendLine("ENDHANDLE");
+                }
+
+                sb.AppendLine("DO !p VALUES !pipes");
+                sb.AppendLine("  !pd = !p.dbref()");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    SKIP");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !pRef = !pd.ref.string()");
+                sb.AppendLine("  !pName = !pd.name");
+                sb.AppendLine("  !pSpec = ''");
+                sb.AppendLine("  !pSpec = !pd.pspec.name");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    !pSpec = ''");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  IF (!pSpec.length() EQ 0) THEN");
+                sb.AppendLine("    !pSpec = !pd.members[1].pspec.name");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      !pSpec = ''");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("  !out.append(!pRef + '~' + !pName + '~' + !pSpec)");
+                sb.AppendLine("ENDDO");
+                sb.AppendLine("$!savedCe");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendFormat("!f = object FILE('{0}')\r\n", pmlOut);
+                sb.AppendLine("!f.writefile('OVERWRITE', !out)");
+
+                _isInternalBusy = true;
+                try
+                {
+                    File.WriteAllText(macPath, sb.ToString(), Encoding.ASCII);
+                    RunMacroFile(macPath);
+                }
+                finally
+                {
+                    _isInternalBusy = false;
+                }
+
+                var uniqueClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (File.Exists(outPath))
+                {
+                    foreach (string rawLine in File.ReadAllLines(outPath))
+                    {
+                        string l = rawLine.Trim();
+                        if (string.IsNullOrEmpty(l)) continue;
+                        string[] tk = l.Split('~');
+                        if (tk.Length < 2) continue;
+                        string pRef = tk[0].Trim();
+                        string pName = tk[1].Trim();
+                        string pSpec = tk.Length >= 3 ? tk[2].Trim() : "";
+                        string cls = LineClassColorManager.ExtractLineClass(pSpec, pName, "");
+                        uniqueClasses.Add(cls);
+
+                        list.Add(new ScannedPipeLineClassItem
+                        {
+                            PipeRef = pRef,
+                            PipeName = pName,
+                            RawPspec = pSpec,
+                            LineClass = cls
+                        });
+                    }
+                }
+
+                statusMessage = string.Format("اسکن تکمیل شد: {0} خط لوله در {1} کلاس خط (PSPEC / Line Class) شناسایی شد.",
+                    list.Count, uniqueClasses.Count);
+            }
+            catch (Exception ex)
+            {
+                statusMessage = "خطا در اسکن کلاس خطوط از PDMS: " + ex.Message;
+            }
+            return list;
+        }
+
+        private void AppendAvevaColorRulesScript(
+            StringBuilder sb,
+            IList<ScannedPipeLineClassItem> pipes,
+            IDictionary<string, LineClassRgb> classColors)
+        {
+            var classToSlot = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var classToRawPspecs = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+            int nextSlot = 101;
+            foreach (var p in pipes)
+            {
+                string cls = string.IsNullOrEmpty(p.LineClass) ? "UNCLASSIFIED" : p.LineClass;
+                if (!classToSlot.ContainsKey(cls))
+                {
+                    classToSlot[cls] = nextSlot;
+                    if (nextSlot < 248) nextSlot++;
+                }
+                if (!string.IsNullOrEmpty(p.RawPspec) && p.RawPspec.StartsWith("/"))
+                {
+                    List<string> rawList;
+                    if (!classToRawPspecs.TryGetValue(cls, out rawList))
+                    {
+                        rawList = new List<string>();
+                        classToRawPspecs[cls] = rawList;
+                    }
+                    if (!rawList.Contains(p.RawPspec))
+                        rawList.Add(p.RawPspec);
+                }
+            }
+
+            sb.AppendLine("REPR AUTOCOLOUR ON");
+            sb.AppendLine("HANDLE ANY");
+            sb.AppendLine("ENDHANDLE");
+            sb.AppendLine("AUTOCOLOUR RESET");
+            sb.AppendLine("HANDLE ANY");
+            sb.AppendLine("ENDHANDLE");
+
+            // 1. Define exact RGB percentage mix on PDMS user colour slots 101..248
+            foreach (var kv in classToSlot)
+            {
+                LineClassRgb rgb = LineClassColorManager.ResolveColor(kv.Key, classColors);
+                int rPct = (int)Math.Round(rgb.R * 100.0 / 255.0);
+                int gPct = (int)Math.Round(rgb.G * 100.0 / 255.0);
+                int bPct = (int)Math.Round(rgb.B * 100.0 / 255.0);
+                sb.AppendFormat(CultureInfo.InvariantCulture,
+                    "COLOUR {0} MIX RED {1} GREEN {2} BLUE {3}\r\n", kv.Value, rPct, gPct, bPct);
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+
+                List<string> pspecs;
+                if (classToRawPspecs.TryGetValue(kv.Key, out pspecs))
+                {
+                    foreach (string ps in pspecs)
+                    {
+                        sb.AppendFormat("AUTOCOLOUR ALL PIPE WITH (PSPEC EQ {0}) COLOUR {1}\r\n", ps, kv.Value);
+                        sb.AppendLine("HANDLE ANY");
+                        sb.AppendLine("ENDHANDLE");
+                        sb.AppendFormat("AUTOCOLOUR ALL BRAN WITH (PSPEC EQ {0}) COLOUR {1}\r\n", ps, kv.Value);
+                        sb.AppendLine("HANDLE ANY");
+                        sb.AppendLine("ENDHANDLE");
+                    }
+                }
+            }
+
+            // 2. Also apply direct ENHANCE COLOUR on each scanned pipe so pipes whose class was parsed from Line Number
+            // (even without PSPEC assigned yet) immediately display & export with their Line Class color!
+            foreach (var p in pipes)
+            {
+                string nav = !string.IsNullOrEmpty(p.PipeRef) && p.PipeRef != "=0/0" ? p.PipeRef : p.PipeName;
+                if (string.IsNullOrEmpty(nav)) continue;
+                int slot;
+                if (!classToSlot.TryGetValue(p.LineClass ?? "UNCLASSIFIED", out slot)) continue;
+                sb.AppendFormat("ENHANCE {0} COLOUR {1}\r\n", nav, slot);
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+            }
+
+            sb.AppendLine("REPR AUTOCOLOUR ON");
+            sb.AppendLine("HANDLE ANY");
+            sb.AppendLine("ENDHANDLE");
+            sb.AppendLine("REPR UPDATE");
+            sb.AppendLine("HANDLE ANY");
+            sb.AppendLine("ENDHANDLE");
+        }
+
+        public bool ApplyLineClassColorsIn3DView(
+            IList<ScannedPipeLineClassItem> pipes,
+            IDictionary<string, LineClassRgb> classColors,
+            out string statusMessage)
+        {
+            if (pipes == null || pipes.Count == 0)
+            {
+                statusMessage = "هیچ خط لوله‌ای برای رنگ‌آمیزی یافت نشد.";
+                return false;
+            }
+            try
+            {
+                string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_apply_linecolors.mac");
+                var sb = new StringBuilder();
+                sb.AppendLine("ONERROR CONTINUE");
+                AppendAvevaColorRulesScript(sb, pipes, classColors);
+
+                _isInternalBusy = true;
+                try
+                {
+                    File.WriteAllText(macPath, sb.ToString(), Encoding.ASCII);
+                    RunMacroFile(macPath);
+                }
+                finally
+                {
+                    _isInternalBusy = false;
+                }
+
+                statusMessage = string.Format("رنگ‌بندی بر اساس کلاس خط روی {0} خط لوله در نمای سه‌بعدی {1} اعمال شد.",
+                    pipes.Count, HostName);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                statusMessage = "خطا در اعمال رنگ کلاس خط: " + ex.Message;
+                return false;
+            }
+        }
+
+        public bool ExportColoredRvmAndNwd(
+            string siteScope,
+            string targetRvmOrNwdPath,
+            IList<ScannedPipeLineClassItem> pipes,
+            IDictionary<string, LineClassRgb> classColors,
+            out string statusMessage)
+        {
+            try
+            {
+                string outDir = Path.GetDirectoryName(targetRvmOrNwdPath) ?? Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                if (!Directory.Exists(outDir)) Directory.CreateDirectory(outDir);
+
+                bool requestedNwd = targetRvmOrNwdPath.EndsWith(".nwd", StringComparison.OrdinalIgnoreCase);
+                string finalRvmPath = requestedNwd
+                    ? Path.ChangeExtension(targetRvmOrNwdPath, ".rvm")
+                    : targetRvmOrNwdPath;
+                string finalNwdPath = requestedNwd
+                    ? targetRvmOrNwdPath
+                    : Path.ChangeExtension(targetRvmOrNwdPath, ".nwd");
+
+                // Export via a clean space-free ASCII staging path so PDMS EXPORT FILE never fails on Persian/spaced folder names!
+                string stageDir = @"C:\Users\Public\PipingToolsStage";
+                try { if (!Directory.Exists(stageDir)) Directory.CreateDirectory(stageDir); }
+                catch { stageDir = Path.GetTempPath().TrimEnd('\\', '/'); }
+
+                string stageRvm = Path.Combine(stageDir, "vfr_lineclass_export.rvm");
+                if (File.Exists(stageRvm)) File.Delete(stageRvm);
+                string pdmsRvmPath = "/" + stageRvm.Replace("\\", "/");
+
+                string cleanSite = (siteScope ?? "").Trim();
+                bool allSites = string.IsNullOrEmpty(cleanSite) || cleanSite.StartsWith("(");
+                List<string> sitesToExport = new List<string>();
+                if (!allSites)
+                {
+                    sitesToExport.Add(cleanSite.StartsWith("/") ? cleanSite : "/" + cleanSite);
+                }
+                else
+                {
+                    sitesToExport.AddRange(GetAvailablePipingSites());
+                }
+
+                string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_export_rvm.mac");
+                var sb = new StringBuilder();
+                sb.AppendLine("ONERROR CONTINUE");
+                if (pipes != null && pipes.Count > 0)
+                    AppendAvevaColorRulesScript(sb, pipes, classColors);
+
+                sb.AppendLine("EXPORT FINISH");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendFormat("EXPORT FILE \"{0}\" OVER\r\n", pdmsRvmPath);
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendFormat("  EXPORT FILE {0} OVER\r\n", pdmsRvmPath);
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendLine("EXPORT AUTOCOLOUR ON");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendLine("EXPORT REPR ON");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+
+                if (sitesToExport.Count > 0)
+                {
+                    foreach (string st in sitesToExport)
+                    {
+                        sb.AppendFormat("EXPORT {0}\r\n", st);
+                        sb.AppendLine("HANDLE ANY");
+                        sb.AppendLine("ENDHANDLE");
+                    }
+                }
+                else
+                {
+                    sb.AppendLine("EXPORT ALL SITE");
+                    sb.AppendLine("HANDLE ANY");
+                    sb.AppendLine("ENDHANDLE");
+                }
+                sb.AppendLine("EXPORT FINISH");
+
+                _isInternalBusy = true;
+                try
+                {
+                    File.WriteAllText(macPath, sb.ToString(), Encoding.ASCII);
+                    RunMacroFile(macPath);
+                }
+                finally
+                {
+                    _isInternalBusy = false;
+                }
+
+                if (!File.Exists(stageRvm))
+                {
+                    statusMessage = "فایل RVM توسط PDMS تولید نشد؛ مطمئن شوید در محیط Design هستید و SITE انتخابی دارای المان سه بعدی است.";
+                    return false;
+                }
+
+                File.Copy(stageRvm, finalRvmPath, true);
+                try { File.Delete(stageRvm); } catch { }
+
+                // Write Navisworks Appearance Profiler XML alongside RVM/NWD
+                string xmlPath = Path.Combine(outDir, "Navisworks_LineClass_AppearanceProfiler.xml");
+                LineClassColorManager.WriteNavisworksAppearanceProfilerXml(xmlPath, classColors);
+
+                // Attempt automatic compilation into .NWD if Autodesk Navisworks is installed
+                string nwdNote;
+                bool compiledNwd = LineClassColorManager.TryCompileToNwdWithNavisworks(new[] { finalRvmPath }, finalNwdPath, out nwdNote);
+
+                statusMessage = compiledNwd
+                    ? string.Format("✅ فایل رنگی RVM و فایل نهایی Navisworks (.NWD) بر اساس کلاس خط با موفقیت ساخته شدند:\r\n• NWD: {0}\r\n• RVM: {1}\r\n• Navisworks Color Profile: {2}",
+                        finalNwdPath, finalRvmPath, xmlPath)
+                    : string.Format("✅ فایل سه‌بعدی رنگی RVM (با EXPORT AUTOCOLOUR ON بر اساس کلاس خط) و پروفایل رنگ Navisworks ساخته شدند:\r\n• RVM: {0}\r\n• XML Profile: {1}\r\n\r\n(فایل RVM را مستقیماً در Navisworks باز کرده و Save As .NWD بزنید؛ رنگ تمام کلاس‌های خط داخل آن ذخیره شده است.)",
+                        finalRvmPath, xmlPath);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                statusMessage = "خطا در خروجی RVM / NWD: " + ex.Message;
+                return false;
+            }
+        }
+
+        #endregion
 
         private SupportBuildRequest ReadSupportFromTargetElement(
             string targetNavExpr,

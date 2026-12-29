@@ -3,6 +3,14 @@ using System.Collections.Generic;
 
 namespace VfrPipeSupport.Core.Models
 {
+    public enum SupportTagNamingMode
+    {
+        StandardP0206 = 0,      // Full P0206 sheet coding: e.g. GS6A-6-100-001, S1-6-100-001K-b
+        CompactAreaSerial = 1,  // Project compact tag: PS-100-001
+        StdAreaSerial = 2,      // Standard + Area + Serial: GS6A-100-001
+        CustomManual = 3        // Direct user-typed tag override
+    }
+
     public enum SupportCategory
     {
         Anchor,
@@ -236,6 +244,10 @@ namespace VfrPipeSupport.Core.Models
         public string ReplaceExistingAttaRef { get; set; }
         public string ReplaceExistingTag { get; set; }
 
+        // Smart Tagging Options
+        public SupportTagNamingMode TagNamingMode { get; set; }
+        public string CustomTagOverride { get; set; }
+
         public SupportBuildRequest()
         {
             TargetZone = "/ZONE-PIPE-SUPPORTS";
@@ -257,6 +269,8 @@ namespace VfrPipeSupport.Core.Models
             ReplaceExistingStruRef = "";
             ReplaceExistingAttaRef = "";
             ReplaceExistingTag = "";
+            TagNamingMode = SupportTagNamingMode.StandardP0206;
+            CustomTagOverride = "";
         }
     }
 

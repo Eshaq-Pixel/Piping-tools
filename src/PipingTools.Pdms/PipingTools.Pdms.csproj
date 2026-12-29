@@ -75,10 +75,12 @@
     <Compile Include="..\PipingTools.Supports\Core\Engine\SupportGeometryBuilder.cs" />
     <Compile Include="..\PipingTools.Supports\Core\Engine\PdmsCommandGenerator.cs" />
     <Compile Include="..\PipingTools.Supports\Core\Engine\SupportMtoEngine.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Engine\LineClassColorManager.cs" />
     <Compile Include="..\PipingTools.Supports\UI\IHostBridge.cs" />
     <Compile Include="..\PipingTools.Supports\UI\SupportSchematicControl.cs" />
     <Compile Include="..\PipingTools.Supports\UI\ConfigEditorForm.cs" />
     <Compile Include="..\PipingTools.Supports\UI\MtoReportForm.cs" />
+    <Compile Include="..\PipingTools.Supports\UI\LineClassColorForm.cs" />
     <Compile Include="..\PipingTools.Supports\UI\MainSupportForm.cs" />
     <Compile Include="..\PipingTools.Supports\AvevaShared\AvevaHostBridge.cs" />
     <Compile Include="..\PipingTools.Supports\AvevaShared\SupportAppLauncher.cs" />

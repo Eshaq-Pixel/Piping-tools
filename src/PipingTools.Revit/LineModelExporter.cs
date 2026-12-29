@@ -9,8 +9,11 @@ using System.Windows.Forms;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Plumbing;
+using Autodesk.Revit.DB.Visual;
 using Autodesk.Revit.UI;
 using PipingIso.Core;
+using VfrPipeSupport.Core.Engine;
+using VfrPipeSupport.UI;
 using Button = System.Windows.Forms.Button;
 using CheckBox = System.Windows.Forms.CheckBox;
 using Color = System.Drawing.Color;
@@ -37,6 +40,7 @@ namespace PipingIso.Revit
         public string SystemName { get; set; }
         public string Service { get; set; }
         public string Spec { get; set; }
+        public string LineClass { get; set; } = "UNCLASSIFIED";
         public int PipeCount { get; set; }
         public int FittingCount { get; set; }
         public int AccessoryCount { get; set; }
@@ -59,6 +63,13 @@ namespace PipingIso.Revit
         }
     }
 
+    public enum LineExportColorMode
+    {
+        ByLineClass = 0,
+        ByPipingSystem = 1,
+        None = 2
+    }
+
     public class LineExportConfig
     {
         public bool ExportNwc { get; set; } = true;
@@ -67,6 +78,9 @@ namespace PipingIso.Revit
         public bool ExportDwg { get; set; } = true;
         public bool ExportSat { get; set; } = true;
         public bool ApplyPipingSystemMaterial { get; set; } = true;
+        public LineExportColorMode ColorMode { get; set; } = LineExportColorMode.ByLineClass;
+        public Dictionary<string, LineClassRgb> LineClassColors { get; set; } = new Dictionary<string, LineClassRgb>(StringComparer.OrdinalIgnoreCase);
+        public bool CompileCombinedNwd { get; set; } = true;
         public bool PersistMaterialInModel { get; set; } = false;
         public string OutputFolder { get; set; }
         public IFCVersion IfcVersion { get; set; } = IFCVersion.IFC2x3;
@@ -85,6 +99,8 @@ namespace PipingIso.Revit
         public int TotalStepFiles { get; set; }
         public int TotalDwgFiles { get; set; }
         public int TotalSatFiles { get; set; }
+        public string CompiledNwdPath { get; set; }
+        public string AppearanceProfilerXmlPath { get; set; }
         public List<string> GeneratedFiles { get; } = new List<string>();
         public List<string> Warnings { get; } = new List<string>();
         public List<string> Errors { get; } = new List<string>();
@@ -203,13 +219,33 @@ namespace PipingIso.Revit
             return info;
         }
 
-        public static ElementId EnsureMaterialExists(Document doc, PipingSystemMaterialInfo info)
+        public static PipingSystemMaterialInfo ResolveLineClassMaterial(
+            LineExportItem line,
+            IDictionary<string, LineClassRgb> colorMap)
+        {
+            string cls = (line != null && !string.IsNullOrWhiteSpace(line.LineClass))
+                ? line.LineClass.Trim().ToUpperInvariant()
+                : "UNCLASSIFIED";
+            LineClassRgb rgb = LineClassColorManager.ResolveColor(cls, colorMap);
+
+            return new PipingSystemMaterialInfo
+            {
+                MaterialId = ElementId.InvalidElementId,
+                MaterialName = "LineClass_" + LineModelExporter.SanitizeFileName(cls),
+                SystemColor = System.Drawing.Color.FromArgb(rgb.R, rgb.G, rgb.B),
+                Transparency = 0.0
+            };
+        }
+
+        public static ElementId EnsureMaterialExists(Document doc, PipingSystemMaterialInfo info, bool forceSyncColor = false)
         {
             if (info == null) return ElementId.InvalidElementId;
-            if (info.MaterialId != ElementId.InvalidElementId && doc.GetElement(info.MaterialId) is Material)
+            if (!forceSyncColor && info.MaterialId != ElementId.InvalidElementId && doc.GetElement(info.MaterialId) is Material)
                 return info.MaterialId;
 
-            string targetName = "PipingSystem_" + LineModelExporter.SanitizeFileName(info.MaterialName);
+            string targetName = info.MaterialName.StartsWith("LineClass_", StringComparison.OrdinalIgnoreCase)
+                ? info.MaterialName
+                : ("PipingSystem_" + LineModelExporter.SanitizeFileName(info.MaterialName));
 
             var existing = new FilteredElementCollector(doc)
                 .OfClass(typeof(Material))
@@ -219,6 +255,10 @@ namespace PipingIso.Revit
 
             if (existing != null)
             {
+                if (forceSyncColor)
+                {
+                    SyncRevitMaterialShadingAndRenderColor(doc, existing, info.SystemColor, info.Transparency);
+                }
                 info.MaterialId = existing.Id;
                 return existing.Id;
             }
@@ -228,8 +268,7 @@ namespace PipingIso.Revit
                 ElementId newId = Material.Create(doc, targetName);
                 if (newId != ElementId.InvalidElementId && doc.GetElement(newId) is Material newMat)
                 {
-                    newMat.Color = new Autodesk.Revit.DB.Color(info.SystemColor.R, info.SystemColor.G, info.SystemColor.B);
-                    newMat.Transparency = (int)(info.Transparency * 100);
+                    SyncRevitMaterialShadingAndRenderColor(doc, newMat, info.SystemColor, info.Transparency);
                     info.MaterialId = newId;
                     return newId;
                 }
@@ -237,6 +276,96 @@ namespace PipingIso.Revit
             catch { }
 
             return ElementId.InvalidElementId;
+        }
+
+        /// <summary>
+        /// Synchronizes BOTH Revit's Shading Color AND Autodesk Render Appearance Asset (generic_diffuse)
+        /// so Navisworks NWC/NWD displays the exact Line Class RGB color in both Shaded and Realistic modes!
+        /// </summary>
+        private static void SyncRevitMaterialShadingAndRenderColor(
+            Document doc,
+            Material mat,
+            System.Drawing.Color rgb,
+            double transparency)
+        {
+            if (mat == null) return;
+            try
+            {
+                mat.Color = new Autodesk.Revit.DB.Color(rgb.R, rgb.G, rgb.B);
+                mat.Transparency = (int)(transparency * 100);
+                mat.UseRenderAppearanceForShading = false;
+            }
+            catch { }
+
+            try
+            {
+                string assetName = "VFR_Asset_" + mat.Name;
+                AppearanceAssetElement targetAsset = new FilteredElementCollector(doc)
+                    .OfClass(typeof(AppearanceAssetElement))
+                    .Cast<AppearanceAssetElement>()
+                    .FirstOrDefault(a => string.Equals(a.Name, assetName, StringComparison.OrdinalIgnoreCase));
+
+                if (targetAsset == null)
+                {
+                    AppearanceAssetElement seed = new FilteredElementCollector(doc)
+                        .OfClass(typeof(AppearanceAssetElement))
+                        .Cast<AppearanceAssetElement>()
+                        .FirstOrDefault();
+                    if (seed != null)
+                    {
+                        targetAsset = seed.Duplicate(assetName);
+                    }
+                }
+
+                if (targetAsset != null)
+                {
+                    mat.AppearanceAssetId = targetAsset.Id;
+                    using (var scope = new AppearanceAssetEditScope(doc))
+                    {
+                        Asset editable = scope.Start(targetAsset.Id);
+                        var diffuse = editable.FindByName("generic_diffuse") as AssetPropertyDoubleArray4d;
+                        if (diffuse != null && diffuse.IsEditable())
+                        {
+                            diffuse.SetValueAsColor(new Autodesk.Revit.DB.Color(rgb.R, rgb.G, rgb.B));
+                        }
+                        scope.Commit(true);
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        public static void ApplyViewGraphicColorOverride(
+            Document doc,
+            View3D view,
+            IEnumerable<ElementId> elementIds,
+            System.Drawing.Color rgb)
+        {
+            if (doc == null || view == null || elementIds == null) return;
+            try
+            {
+                FillPatternElement solidFill = new FilteredElementCollector(doc)
+                    .OfClass(typeof(FillPatternElement))
+                    .Cast<FillPatternElement>()
+                    .FirstOrDefault(fp => fp.GetFillPattern() != null && fp.GetFillPattern().IsSolidFill);
+
+                var rCol = new Autodesk.Revit.DB.Color(rgb.R, rgb.G, rgb.B);
+                var ogs = new OverrideGraphicSettings();
+                ogs.SetProjectionLineColor(rCol);
+                if (solidFill != null)
+                {
+                    ogs.SetSurfaceForegroundPatternId(solidFill.Id);
+                    ogs.SetSurfaceForegroundPatternColor(rCol);
+                }
+
+                foreach (ElementId id in elementIds)
+                {
+                    try { view.SetElementOverrides(id, ogs); } catch { }
+                }
+            }
+            catch { }
         }
 
         public static void ApplyMaterialToElements(
@@ -1089,7 +1218,55 @@ namespace PipingIso.Revit
 
                 item.MinDiameterMm = minD == double.MaxValue ? 0 : minD;
                 item.MaxDiameterMm = maxD;
+
+                // استخراج هوشمند کلاس خط (Line Class / Pipe Spec) از پارامترهای لوله، شماره خط یا تیپ لوله
+                string explicitSpec = item.Spec;
+                string pipeTypeName = "";
+                foreach (ElementId id in item.ElementIds)
+                {
+                    Element elem = doc.GetElement(id);
+                    if (elem == null) continue;
+                    if (string.IsNullOrWhiteSpace(explicitSpec))
+                    {
+                        string specParamName = (st != null && st.InfoParams != null && st.InfoParams.ContainsKey("PipeSpec"))
+                            ? st.InfoParams["PipeSpec"] : "ISO Pipe Spec";
+                        explicitSpec = RevitExtractor.ParamText(doc, elem, specParamName)
+                                    ?? RevitExtractor.ParamText(doc, elem, "Pipe Spec")
+                                    ?? RevitExtractor.ParamText(doc, elem, "Line Class")
+                                    ?? RevitExtractor.ParamText(doc, elem, "Piping Class")
+                                    ?? RevitExtractor.ParamText(doc, elem, "کلاس خط")
+                                    ?? RevitExtractor.ParamText(doc, elem, "Spec");
+                    }
+                    if (string.IsNullOrWhiteSpace(pipeTypeName) && elem is Pipe pSample && pSample.PipeType != null)
+                    {
+                        pipeTypeName = pSample.PipeType.Name;
+                    }
+                    if (!string.IsNullOrWhiteSpace(explicitSpec) && !string.IsNullOrWhiteSpace(pipeTypeName))
+                        break;
+                }
+
+                item.LineClass = LineClassColorManager.ExtractLineClass(explicitSpec, item.LineReference, pipeTypeName);
+                if (string.IsNullOrWhiteSpace(item.Spec))
+                    item.Spec = item.LineClass;
             }
+
+            // ۲.۵ اتصال ساپورت‌های پارامتریک VFR به لاین مربوطه (در صورت تیک بودن گزینه ساپورت‌ها)
+            try
+            {
+                foreach (FamilyInstance supFi in allAccessories)
+                {
+                    if (!VfrPipeSupport.Revit.RevitFamilyEngine.IsVfrSupportElement(supFi))
+                        continue;
+                    string supLine = supFi.LookupParameter(VfrPipeSupport.Revit.RevitFamilyEngine.P_PipeLine)?.AsString();
+                    if (string.IsNullOrWhiteSpace(supLine)) continue;
+                    string cleanSupLine = SanitizeFileName(supLine);
+                    if (lineMap.TryGetValue(cleanSupLine, out var ownerLine))
+                    {
+                        ownerLine.SupportIds.Add(supFi.Id);
+                    }
+                }
+            }
+            catch { }
 
             // ۳. جمع‌آوری عایق‌های لوله متصل به لاین‌ها
             try
@@ -1230,11 +1407,24 @@ namespace PipingIso.Revit
                     tx.Start();
                     try
                     {
-                        // اعمال متریال استخراج‌شده از Piping System به المان‌های لاین جهت رویت در خروجی IFC و NWC
-                        if (config.ApplyPipingSystemMaterial)
+                        // اعمال متریال و رنگ بر اساس کلاس خط (Line Class / Pipe Spec) یا Piping System جهت خروجی NWC / NWD / IFC / DWG
+                        LineExportColorMode effectiveMode = config.ApplyPipingSystemMaterial
+                            ? config.ColorMode
+                            : LineExportColorMode.None;
+
+                        if (effectiveMode == LineExportColorMode.ByLineClass)
+                        {
+                            sysMaterial = PipingSystemMaterialHelper.ResolveLineClassMaterial(line, config.LineClassColors);
+                            ElementId matId = PipingSystemMaterialHelper.EnsureMaterialExists(doc, sysMaterial, true);
+                            if (matId != ElementId.InvalidElementId)
+                            {
+                                PipingSystemMaterialHelper.ApplyMaterialToElements(doc, allViewElements, matId, originalMaterials);
+                            }
+                        }
+                        else if (effectiveMode == LineExportColorMode.ByPipingSystem)
                         {
                             sysMaterial = PipingSystemMaterialHelper.ResolvePipingSystemMaterial(doc, line);
-                            ElementId matId = PipingSystemMaterialHelper.EnsureMaterialExists(doc, sysMaterial);
+                            ElementId matId = PipingSystemMaterialHelper.EnsureMaterialExists(doc, sysMaterial, false);
                             if (matId != ElementId.InvalidElementId)
                             {
                                 PipingSystemMaterialHelper.ApplyMaterialToElements(doc, allViewElements, matId, originalMaterials);
@@ -1247,6 +1437,11 @@ namespace PipingIso.Revit
                         // ایزوله کردن قطعی المان‌های لاین در نمای سه‌بعدی
                         tempView.IsolateElementsTemporary(allViewElements);
                         tempView.ConvertTemporaryHideIsolateToPermanent();
+
+                        if (sysMaterial != null && effectiveMode != LineExportColorMode.None)
+                        {
+                            PipingSystemMaterialHelper.ApplyViewGraphicColorOverride(doc, tempView, allViewElements, sysMaterial.SystemColor);
+                        }
 
                         // تنظیم گرافیک نما روی Fine برای حداکثر جزییات در IFC و NWC
                         try { tempView.DetailLevel = ViewDetailLevel.Fine; } catch { }
@@ -1429,6 +1624,37 @@ namespace PipingIso.Revit
                 }
             }
 
+            // تولید پروفایل رنگ Navisworks Appearance Profiler XML + تجمیع خودکار فایل .NWD در صورت نصب بودن Navisworks
+            if (config.ExportNwc)
+            {
+                var usedClassColors = new Dictionary<string, LineClassRgb>(StringComparer.OrdinalIgnoreCase);
+                foreach (var ln in selectedLines)
+                {
+                    string cls = string.IsNullOrWhiteSpace(ln.LineClass) ? "UNCLASSIFIED" : ln.LineClass.Trim().ToUpperInvariant();
+                    usedClassColors[cls] = LineClassColorManager.ResolveColor(cls, config.LineClassColors);
+                }
+
+                string xmlProfilePath = Path.Combine(config.OutputFolder, "Navisworks_LineClass_AppearanceProfiler.xml");
+                LineClassColorManager.WriteNavisworksAppearanceProfilerXml(xmlProfilePath, usedClassColors);
+                result.AppearanceProfilerXmlPath = xmlProfilePath;
+
+                var nwcFiles = result.GeneratedFiles
+                    .Where(f => f.EndsWith(".nwc", StringComparison.OrdinalIgnoreCase) && File.Exists(f))
+                    .ToList();
+
+                if (config.CompileCombinedNwd && nwcFiles.Count > 0)
+                {
+                    string projTitle = SanitizeFileName(string.IsNullOrWhiteSpace(doc.Title) ? "PipingModel" : Path.GetFileNameWithoutExtension(doc.Title));
+                    string targetNwd = Path.Combine(config.OutputFolder, projTitle + "_ByLineClass.nwd");
+                    string nwdMsg;
+                    if (LineClassColorManager.TryCompileToNwdWithNavisworks(nwcFiles, targetNwd, out nwdMsg))
+                    {
+                        result.CompiledNwdPath = targetNwd;
+                        result.GeneratedFiles.Add(targetNwd);
+                    }
+                }
+            }
+
             return result;
         }
 
@@ -1449,16 +1675,18 @@ namespace PipingIso.Revit
         private readonly Document _doc;
         private readonly ProjectSettings _st;
         private List<LineExportItem> _allLines = new List<LineExportItem>();
+        private Dictionary<string, LineClassRgb> _lineClassColors = LineClassColorManager.LoadSavedColors();
 
         private DataGridView _grid;
         private TextBox _txtSearch;
         private CheckBox _chkNwc;
+        private CheckBox _chkCompileNwd;
         private CheckBox _chkIfc;
         private CheckBox _chkStep;
         private CheckBox _chkSat;
         private CheckBox _chkDwg;
         private ComboBox _cmbIfcVersion;
-        private CheckBox _chkApplySysMaterial;
+        private ComboBox _cmbColorMode;
         private CheckBox _chkPersistMaterial;
         private CheckBox _chkInsulation;
         private CheckBox _chkSupports;
@@ -1531,7 +1759,20 @@ namespace PipingIso.Revit
             var btnDeselectAll = new Button { Text = "عدم انتخاب", Location = new Point(436, 8), Width = 90, Height = 28 };
             btnDeselectAll.Click += (s, e) => SetAllSelection(false);
 
-            pnlSearch.Controls.AddRange(new Control[] { lblSearch, _txtSearch, btnSelectAll, btnDeselectAll });
+            var btnLineClassColors = new Button
+            {
+                Text = "🎨 تنظیم رنگ کلاس خطوط (Line Class Colors - NWC/NWD)",
+                Location = new Point(540, 7),
+                Width = 345,
+                Height = 30,
+                BackColor = Color.FromArgb(37, 99, 235),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI Semibold", 8.8F, FontStyle.Bold)
+            };
+            btnLineClassColors.Click += (s, e) => OpenLineClassColorsDialog();
+
+            pnlSearch.Controls.AddRange(new Control[] { lblSearch, _txtSearch, btnSelectAll, btnDeselectAll, btnLineClassColors });
 
             // جدول لاین‌ها (Grid)
             _grid = new DataGridView
@@ -1558,14 +1799,19 @@ namespace PipingIso.Revit
             };
             _grid.Columns.AddRange(new DataGridViewColumn[]
             {
-                new DataGridViewCheckBoxColumn { Name = "ColSelect", HeaderText = "انتخاب", Width = 55 },
-                new DataGridViewTextBoxColumn { Name = "ColLine", HeaderText = "شماره لاین (Line Number)", Width = 220, ReadOnly = true },
-                new DataGridViewTextBoxColumn { Name = "ColSystem", HeaderText = "سیستم (System)", Width = 180, ReadOnly = true },
-                new DataGridViewTextBoxColumn { Name = "ColPipes", HeaderText = "شاخه لوله", Width = 80, ReadOnly = true },
-                new DataGridViewTextBoxColumn { Name = "ColFittings", HeaderText = "اتصالات", Width = 80, ReadOnly = true },
-                new DataGridViewTextBoxColumn { Name = "ColValves", HeaderText = "شیرآلات", Width = 80, ReadOnly = true },
-                new DataGridViewTextBoxColumn { Name = "ColSize", HeaderText = "محدوده سایز", Width = 130, ReadOnly = true }
+                new DataGridViewCheckBoxColumn { Name = "ColSelect", HeaderText = "انتخاب", Width = 52 },
+                new DataGridViewTextBoxColumn { Name = "ColLine", HeaderText = "شماره لاین (Line Number)", Width = 205, ReadOnly = true },
+                new DataGridViewTextBoxColumn { Name = "ColClass", HeaderText = "کلاس خط (Line Class)", Width = 115, ReadOnly = false },
+                new DataGridViewButtonColumn { Name = "ColColor", HeaderText = "رنگ NWC/NWD", Width = 105, FlatStyle = FlatStyle.Popup },
+                new DataGridViewTextBoxColumn { Name = "ColSystem", HeaderText = "سیستم (System)", Width = 150, ReadOnly = true },
+                new DataGridViewTextBoxColumn { Name = "ColPipes", HeaderText = "شاخه لوله", Width = 72, ReadOnly = true },
+                new DataGridViewTextBoxColumn { Name = "ColFittings", HeaderText = "اتصالات", Width = 72, ReadOnly = true },
+                new DataGridViewTextBoxColumn { Name = "ColValves", HeaderText = "شیرآلات", Width = 72, ReadOnly = true },
+                new DataGridViewTextBoxColumn { Name = "ColSize", HeaderText = "محدوده سایز", Width = 115, ReadOnly = true }
             });
+            _grid.CellFormatting += OnLineGridCellFormatting;
+            _grid.CellClick += OnLineGridCellClick;
+            _grid.CellEndEdit += OnLineGridCellEndEdit;
 
             // پنل پایینی تنظیمات و دکمه خروجی
             var pnlBottom = new Panel
@@ -1577,31 +1823,46 @@ namespace PipingIso.Revit
             };
 
             // سطر اول فرمت‌های خروجی و تنظیمات
-            _chkSat = new CheckBox { Text = "3D SAT (موتور رویت)", Checked = true, AutoSize = true, Location = new Point(20, 12), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), ForeColor = Color.FromArgb(16, 120, 50) };
-            _chkDwg = new CheckBox { Text = "3D DWG (Solid)", Checked = true, AutoSize = true, Location = new Point(175, 12), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold) };
-            _chkNwc = new CheckBox { Text = "NWC", Checked = true, AutoSize = true, Location = new Point(295, 12), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold) };
-            _chkIfc = new CheckBox { Text = "IFC", Checked = true, AutoSize = true, Location = new Point(365, 12), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold) };
-            _chkStep = new CheckBox { Text = "STEP (.stp)", Checked = false, AutoSize = true, Location = new Point(425, 12), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold) };
+            _chkSat = new CheckBox { Text = "3D SAT", Checked = true, AutoSize = true, Location = new Point(20, 12), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), ForeColor = Color.FromArgb(16, 120, 50) };
+            _chkDwg = new CheckBox { Text = "3D DWG", Checked = true, AutoSize = true, Location = new Point(105, 12), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold) };
+            _chkNwc = new CheckBox { Text = "NWC (Navisworks)", Checked = true, AutoSize = true, Location = new Point(195, 12), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold), ForeColor = Color.FromArgb(37, 99, 235) };
+            _chkCompileNwd = new CheckBox { Text = "ساخت تجمیعی .NWD", Checked = true, AutoSize = true, Location = new Point(340, 12), Font = new Font("Segoe UI Semibold", 8.8F, FontStyle.Bold), ForeColor = Color.FromArgb(147, 51, 234) };
+            _chkIfc = new CheckBox { Text = "IFC", Checked = true, AutoSize = true, Location = new Point(485, 12), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold) };
+            _chkStep = new CheckBox { Text = "STEP (.stp)", Checked = false, AutoSize = true, Location = new Point(540, 12), Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold) };
 
-            var lblIfcVer = new Label { Text = "نسخه IFC:", AutoSize = true, Location = new Point(530, 14) };
-            _cmbIfcVersion = new ComboBox { Location = new Point(595, 10), Width = 150, DropDownStyle = ComboBoxStyle.DropDownList };
+            var lblIfcVer = new Label { Text = "IFC:", AutoSize = true, Location = new Point(645, 14) };
+            _cmbIfcVersion = new ComboBox { Location = new Point(678, 10), Width = 145, DropDownStyle = ComboBoxStyle.DropDownList };
             _cmbIfcVersion.Items.AddRange(new object[] { "IFC 2x3 (Coordination)", "IFC 4 (Design Transfer)" });
             _cmbIfcVersion.SelectedIndex = 0;
 
-            // سطر دوم متریال Piping System و عایق‌ها
-            _chkApplySysMaterial = new CheckBox
+            // سطر دوم حالت رنگ‌بندی (کلاس خط / Piping System) و عایق‌ها
+            var lblColMode = new Label
             {
-                Text = "🎨 اعمال متریال و رنگ Piping System در خروجی‌ها (SAT, DWG, IFC, STEP)",
-                Checked = true,
+                Text = "🎨 رنگ‌بندی خروجی NWC / NWD:",
                 AutoSize = true,
-                Location = new Point(20, 44),
+                Location = new Point(20, 46),
                 Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold),
                 ForeColor = Color.FromArgb(3, 105, 161)
             };
-            _chkPersistMaterial = new CheckBox { Text = "ذخیره در مدل رویت", Checked = false, AutoSize = true, Location = new Point(460, 44) };
-            _chkInsulation = new CheckBox { Text = "عایق‌ها", Checked = true, AutoSize = true, Location = new Point(590, 44) };
-            _chkSupports = new CheckBox { Text = "ساپورت‌ها", Checked = true, AutoSize = true, Location = new Point(665, 44) };
-            _chkSubfolders = new CheckBox { Text = "پوشه جداگانه هر لاین", Checked = false, AutoSize = true, Location = new Point(755, 44) };
+            _cmbColorMode = new ComboBox
+            {
+                Location = new Point(210, 42),
+                Width = 235,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = new Font("Segoe UI Semibold", 8.8F, FontStyle.Bold)
+            };
+            _cmbColorMode.Items.AddRange(new object[]
+            {
+                "بر اساس کلاس خط (Line Class / Spec)",
+                "بر اساس Piping System رویت",
+                "بدون تغییر رنگ (رنگ فعلی مدل)"
+            });
+            _cmbColorMode.SelectedIndex = 0;
+
+            _chkPersistMaterial = new CheckBox { Text = "ذخیره رنگ در رویت", Checked = false, AutoSize = true, Location = new Point(458, 44) };
+            _chkInsulation = new CheckBox { Text = "عایق‌ها", Checked = true, AutoSize = true, Location = new Point(595, 44) };
+            _chkSupports = new CheckBox { Text = "ساپورت‌ها", Checked = true, AutoSize = true, Location = new Point(668, 44) };
+            _chkSubfolders = new CheckBox { Text = "پوشه مجزا هر لاین", Checked = false, AutoSize = true, Location = new Point(752, 44) };
 
             // سطر سوم مسیر ذخیره
             var lblFolder = new Label { Text = "پوشه ذخیره خروجی:", AutoSize = true, Location = new Point(20, 78) };
@@ -1628,8 +1889,8 @@ namespace PipingIso.Revit
 
             pnlBottom.Controls.AddRange(new Control[]
             {
-                _chkSat, _chkDwg, _chkNwc, _chkIfc, _chkStep, lblIfcVer, _cmbIfcVersion,
-                _chkApplySysMaterial, _chkPersistMaterial, _chkInsulation, _chkSupports, _chkSubfolders,
+                _chkSat, _chkDwg, _chkNwc, _chkCompileNwd, _chkIfc, _chkStep, lblIfcVer, _cmbIfcVersion,
+                lblColMode, _cmbColorMode, _chkPersistMaterial, _chkInsulation, _chkSupports, _chkSubfolders,
                 lblFolder, _txtOutputFolder, _btnBrowse,
                 _progressBar, _lblStatus, _btnExport
             });
@@ -1647,6 +1908,21 @@ namespace PipingIso.Revit
         private void LoadData()
         {
             _allLines = LineModelExporter.ScanPipingLines(_doc, _st);
+            foreach (var l in _allLines)
+            {
+                string cls = string.IsNullOrWhiteSpace(l.LineClass) ? "UNCLASSIFIED" : l.LineClass.Trim().ToUpperInvariant();
+                if (!_lineClassColors.ContainsKey(cls))
+                    _lineClassColors[cls] = LineClassColorManager.ResolveColor(cls, _lineClassColors);
+            }
+            _grid.CellValueChanged += (s, e) =>
+            {
+                if (e.RowIndex >= 0 && e.ColumnIndex == 0)
+                {
+                    bool chk = Convert.ToBoolean(_grid.Rows[e.RowIndex].Cells[0].Value);
+                    if (_grid.Rows[e.RowIndex].Tag is LineExportItem item)
+                        item.IsSelected = chk;
+                }
+            };
             FilterGrid();
         }
 
@@ -1660,13 +1936,19 @@ namespace PipingIso.Revit
                 if (!string.IsNullOrEmpty(q))
                 {
                     bool match = (line.LineReference ?? "").ToLowerInvariant().Contains(q) ||
+                                 (line.LineClass ?? "").ToLowerInvariant().Contains(q) ||
                                  (line.SystemName ?? "").ToLowerInvariant().Contains(q);
                     if (!match) continue;
                 }
 
+                string cls = string.IsNullOrWhiteSpace(line.LineClass) ? "UNCLASSIFIED" : line.LineClass.Trim().ToUpperInvariant();
+                LineClassRgb rgb = LineClassColorManager.ResolveColor(cls, _lineClassColors);
+
                 int rowIdx = _grid.Rows.Add(
                     line.IsSelected,
                     line.LineReference,
+                    cls,
+                    rgb.ToHex(),
                     line.SystemName ?? "-",
                     line.PipeCount,
                     line.FittingCount,
@@ -1675,16 +1957,73 @@ namespace PipingIso.Revit
                 );
                 _grid.Rows[rowIdx].Tag = line;
             }
+        }
 
-            _grid.CellValueChanged += (s, e) =>
+        private void OnLineGridCellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex != 3) return;
+            if (!(_grid.Rows[e.RowIndex].Tag is LineExportItem line)) return;
+            string cls = string.IsNullOrWhiteSpace(line.LineClass) ? "UNCLASSIFIED" : line.LineClass.Trim().ToUpperInvariant();
+            LineClassRgb rgb = LineClassColorManager.ResolveColor(cls, _lineClassColors);
+            Color bg = Color.FromArgb(rgb.R, rgb.G, rgb.B);
+            double lum = 0.299 * rgb.R + 0.587 * rgb.G + 0.114 * rgb.B;
+            e.CellStyle.BackColor = bg;
+            e.CellStyle.ForeColor = lum > 145 ? Color.Black : Color.White;
+            e.CellStyle.SelectionBackColor = bg;
+            e.CellStyle.SelectionForeColor = e.CellStyle.ForeColor;
+        }
+
+        private void OnLineGridCellClick(object sender, DataGridViewCellEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex != 3) return;
+            if (!(_grid.Rows[e.RowIndex].Tag is LineExportItem line)) return;
+            string cls = string.IsNullOrWhiteSpace(line.LineClass) ? "UNCLASSIFIED" : line.LineClass.Trim().ToUpperInvariant();
+            LineClassRgb cur = LineClassColorManager.ResolveColor(cls, _lineClassColors);
+
+            using (var cd = new ColorDialog { FullOpen = true, Color = Color.FromArgb(cur.R, cur.G, cur.B) })
             {
-                if (e.RowIndex >= 0 && e.ColumnIndex == 0)
+                if (cd.ShowDialog(this) == DialogResult.OK)
                 {
-                    bool chk = Convert.ToBoolean(_grid.Rows[e.RowIndex].Cells[0].Value);
-                    if (_grid.Rows[e.RowIndex].Tag is LineExportItem item)
-                        item.IsSelected = chk;
+                    var next = new LineClassRgb(cd.Color.R, cd.Color.G, cd.Color.B);
+                    _lineClassColors[cls] = next;
+                    LineClassColorManager.SaveColors(_lineClassColors);
+                    FilterGrid();
                 }
-            };
+            }
+        }
+
+        private void OnLineGridCellEndEdit(object sender, DataGridViewCellEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.ColumnIndex != 2) return;
+            if (!(_grid.Rows[e.RowIndex].Tag is LineExportItem line)) return;
+            string edited = Convert.ToString(_grid.Rows[e.RowIndex].Cells[2].Value ?? "").Trim().ToUpperInvariant();
+            if (string.IsNullOrEmpty(edited)) edited = "UNCLASSIFIED";
+            line.LineClass = edited;
+            if (!_lineClassColors.ContainsKey(edited))
+                _lineClassColors[edited] = LineClassColorManager.ResolveColor(edited, _lineClassColors);
+            _grid.Rows[e.RowIndex].Cells[3].Value = _lineClassColors[edited].ToHex();
+            _grid.InvalidateRow(e.RowIndex);
+        }
+
+        private void OpenLineClassColorsDialog()
+        {
+            var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var l in _allLines)
+            {
+                string cls = string.IsNullOrWhiteSpace(l.LineClass) ? "UNCLASSIFIED" : l.LineClass.Trim().ToUpperInvariant();
+                int c;
+                counts.TryGetValue(cls, out c);
+                counts[cls] = c + 1;
+            }
+
+            using (var dlg = new LineClassColorForm(counts, _lineClassColors, null))
+            {
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    _lineClassColors = new Dictionary<string, LineClassRgb>(dlg.ColorMap, StringComparer.OrdinalIgnoreCase);
+                    FilterGrid();
+                }
+            }
         }
 
         private void SetAllSelection(bool selected)
@@ -1734,14 +2073,21 @@ namespace PipingIso.Revit
                 return;
             }
 
+            LineExportColorMode colorMode = _cmbColorMode.SelectedIndex == 1
+                ? LineExportColorMode.ByPipingSystem
+                : (_cmbColorMode.SelectedIndex == 2 ? LineExportColorMode.None : LineExportColorMode.ByLineClass);
+
             var cfg = new LineExportConfig
             {
                 ExportNwc = _chkNwc.Checked,
+                CompileCombinedNwd = _chkCompileNwd.Checked,
                 ExportIfc = _chkIfc.Checked,
                 ExportStep = _chkStep.Checked,
                 ExportSat = _chkSat.Checked,
                 ExportDwg = _chkDwg.Checked,
-                ApplyPipingSystemMaterial = _chkApplySysMaterial.Checked,
+                ApplyPipingSystemMaterial = (colorMode != LineExportColorMode.None),
+                ColorMode = colorMode,
+                LineClassColors = new Dictionary<string, LineClassRgb>(_lineClassColors, StringComparer.OrdinalIgnoreCase),
                 PersistMaterialInModel = _chkPersistMaterial.Checked,
                 OutputFolder = outDir,
                 IfcVersion = _cmbIfcVersion.SelectedIndex == 1 ? IFCVersion.IFC4 : IFCVersion.IFC2x3,
@@ -1769,14 +2115,19 @@ namespace PipingIso.Revit
 
                 _lblStatus.Text = $"خروجی تکمیل شد: {exportResult.SucceededLines} لاین ({exportResult.TotalSatFiles} SAT, {exportResult.TotalDwgFiles} DWG, {exportResult.TotalNwcFiles} NWC, {exportResult.TotalIfcFiles} IFC, {exportResult.TotalStepFiles} STEP)";
 
+                string colorSummary = cfg.ColorMode == LineExportColorMode.ByLineClass
+                    ? "بر اساس کلاس خط (Line Class / Spec) ✓"
+                    : (cfg.ColorMode == LineExportColorMode.ByPipingSystem ? "بر اساس Piping System ✓" : "بدون تغییر");
+
                 string msg = $"✅ عملیات استخراج لاین‌ها با موتور رویت و فرمت‌های سه‌بعدی پایان یافت.\n\n" +
                              $"• تعداد لاین‌های پردازش‌شده: {exportResult.SucceededLines} از {selected.Count}\n" +
                              $"• فایل‌های سه‌بعدی 3D ACIS SAT (موتور رویت): {exportResult.TotalSatFiles} عدد\n" +
                              $"• فایل‌های سه‌بعدی 3D Solid DWG: {exportResult.TotalDwgFiles} عدد\n" +
                              $"• فایل‌های Navisworks (NWC): {exportResult.TotalNwcFiles} عدد\n" +
+                             (!string.IsNullOrEmpty(exportResult.CompiledNwdPath) ? $"• فایل یکپارچه Navisworks (.NWD): ساخته شد ✓\n" : "") +
                              $"• فایل‌های Open BIM (IFC): {exportResult.TotalIfcFiles} عدد\n" +
                              $"• فایل‌های سه‌بعدی STEP (.stp): {exportResult.TotalStepFiles} عدد\n" +
-                             $"• متریال و رنگ Piping System: {(cfg.ApplyPipingSystemMaterial ? "اعمال شد ✓" : "بدون تغییر")}\n" +
+                             $"• حالت رنگ‌بندی: {colorSummary}\n" +
                              $"• مسیر ذخیره: {outDir}\n";
 
                 if (exportResult.Warnings.Count > 0)

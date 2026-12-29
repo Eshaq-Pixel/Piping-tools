@@ -38,6 +38,28 @@ namespace VfrPipeSupport.UI
         SupportBuildRequest TryReadSelectedSupportForEdit(VfrPipeSupport.Core.Data.StandardSupportRepository repo, out string statusMessage);
         void StartInteractiveSupportEditPick(VfrPipeSupport.Core.Data.StandardSupportRepository repo, out string statusMessage);
         void CancelSupportEditPick();
+        bool DeleteSelectedSupportOrAtta(out string deletedTag, out string statusMessage);
+        bool Set3DSupportTagsVisible(bool visible, string targetZone, out string statusMessage);
+    }
+
+    /// <summary>
+    /// Optional interface implemented by AVEVA PDMS 12.1 SP4 &amp; AVEVA E3D bridges to color pipes by Line Class (PSPEC)
+    /// and export colored RVM / NWD models for Navisworks.
+    /// </summary>
+    public interface INwdLineClassHost
+    {
+        List<string> GetAvailablePipingSites();
+        List<VfrPipeSupport.Core.Engine.ScannedPipeLineClassItem> ScanPipingLineClasses(string siteScope, out string statusMessage);
+        bool ApplyLineClassColorsIn3DView(
+            IList<VfrPipeSupport.Core.Engine.ScannedPipeLineClassItem> pipes,
+            IDictionary<string, VfrPipeSupport.Core.Engine.LineClassRgb> classColors,
+            out string statusMessage);
+        bool ExportColoredRvmAndNwd(
+            string siteScope,
+            string targetRvmOrNwdPath,
+            IList<VfrPipeSupport.Core.Engine.ScannedPipeLineClassItem> pipes,
+            IDictionary<string, VfrPipeSupport.Core.Engine.LineClassRgb> classColors,
+            out string statusMessage);
     }
 
     /// <summary>

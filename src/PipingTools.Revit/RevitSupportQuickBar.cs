@@ -37,7 +37,9 @@ namespace VfrPipeSupport.Revit
         UpdateSelectedSupports = 4,
         ClearRevitSelection = 5,
         OpenMtoReport = 6,
-        OpenFullStudio = 7
+        OpenFullStudio = 7,
+        AutoTagViewSupports = 8,
+        AutoSequenceAllSupports = 9
     }
 
     /// <summary>
@@ -398,6 +400,24 @@ namespace VfrPipeSupport.Revit
 
                         case QuickBarRequestKind.OpenFullStudio:
                             RunOpenFullStudio(uiApp, uidoc);
+                            break;
+
+                        case QuickBarRequestKind.AutoTagViewSupports:
+                            {
+                                string tagMsg;
+                                RevitSupportTaggingService.AutoTagSupportsInActiveView(uidoc, out tagMsg);
+                                _bar.ShowTransientStatus(tagMsg, false);
+                            }
+                            break;
+
+                        case QuickBarRequestKind.AutoSequenceAllSupports:
+                            {
+                                string seqMsg;
+                                RevitSupportTaggingService.AutoSequenceAllSupports(doc, _bar.MtoLedger, out seqMsg);
+                                _lastSelectionSignature = "";
+                                SyncSelectionState(uidoc, true);
+                                _bar.ShowTransientStatus(seqMsg, false);
+                            }
                             break;
                     }
                 }
@@ -763,6 +783,8 @@ namespace VfrPipeSupport.Revit
         private ComboBox _cmbStandard;
         private ComboBox _cmbSubType;
         private Button _btnTogglePreview;
+        private Button _btnAutoTagView;
+        private Button _btnReSequenceTags;
         private Button _btnMto;
         private Button _btnFullUi;
         private Button _btnCollapse;
@@ -959,7 +981,25 @@ namespace VfrPipeSupport.Revit
             _cmbSubType.SelectedIndexChanged += OnUserParameterEdited;
 
             // Right-side utility buttons (repositioned dynamically on Resize)
-            _btnTogglePreview = MakeFlatButton("📐 Preview", 792, 2, 76, 26,
+            _btnAutoTagView = MakeFlatButton("🏷 Tag", 745, 2, 54, 26,
+                DrawingColor.FromArgb(224, 242, 254), DrawingColor.FromArgb(3, 105, 161), true);
+            _tips.SetToolTip(_btnAutoTagView, "1-Click Auto-Tag all Pipe Supports in active Plan / Section / 3D View with non-overlapping boxed leaders");
+            _btnAutoTagView.Click += (s, e) =>
+            {
+                if (_isContinuousPlaceActive) StopContinuousPlaceMode();
+                if (_raiseAction != null) _raiseAction(QuickBarRequestKind.AutoTagViewSupports);
+            };
+
+            _btnReSequenceTags = MakeFlatButton("🔢 #Seq", 802, 2, 56, 26,
+                DrawingColor.FromArgb(224, 242, 254), DrawingColor.FromArgb(3, 105, 161), true);
+            _tips.SetToolTip(_btnReSequenceTags, "Auto-extract Area from Pipe Line & sequentially re-number all placed support tags (001, 002, 003...) along flow order");
+            _btnReSequenceTags.Click += (s, e) =>
+            {
+                if (_isContinuousPlaceActive) StopContinuousPlaceMode();
+                if (_raiseAction != null) _raiseAction(QuickBarRequestKind.AutoSequenceAllSupports);
+            };
+
+            _btnTogglePreview = MakeFlatButton("📐 Preview", 860, 2, 72, 26,
                 DrawingColor.FromArgb(226, 232, 240), DrawingColor.FromArgb(30, 41, 59), true);
             _tips.SetToolTip(_btnTogglePreview, "Show/Hide compact corner 4-View Standard Drawing with dimensions");
             _btnTogglePreview.Click += (s, e) => ToggleMiniSchematic();
@@ -996,7 +1036,7 @@ namespace VfrPipeSupport.Revit
             {
                 _lblGrip, _lblModeBadge, _btnPlacePipe, _btnPlaceLinked,
                 lblCat, _cmbCategory, lblStd, _cmbStandard, lblSub, _cmbSubType,
-                _btnTogglePreview, _btnMto, _btnFullUi, _btnCollapse, _btnClose
+                _btnAutoTagView, _btnReSequenceTags, _btnTogglePreview, _btnMto, _btnFullUi, _btnCollapse, _btnClose
             });
 
             // ================= ROW 2 (Bottom Strip: Live Engineering Parameters, Rotation & Contextual Apply) =================
@@ -1192,9 +1232,11 @@ namespace VfrPipeSupport.Revit
             _btnFullUi.Left = _btnCollapse.Left - _btnFullUi.Width - 4;
             _btnMto.Left = _btnFullUi.Left - _btnMto.Width - 3;
             _btnTogglePreview.Left = _btnMto.Left - _btnTogglePreview.Width - 3;
+            _btnReSequenceTags.Left = _btnTogglePreview.Left - _btnReSequenceTags.Width - 3;
+            _btnAutoTagView.Left = _btnReSequenceTags.Left - _btnAutoTagView.Width - 3;
 
             // Responsive width for Standard dropdown so narrow single-monitor viewports never clip right-side buttons
-            int availBeforePreview = _btnTogglePreview.Left - 6;
+            int availBeforePreview = _btnAutoTagView.Left - 6;
             int subW = _cmbSubType.Width;
             int subLblW = 28;
             int stdLeft = _cmbStandard.Left;
@@ -1593,6 +1635,7 @@ namespace VfrPipeSupport.Revit
                 _pipe = selectedPipeContext;
                 _suppressEvents = true;
                 AutoSyncSubTypeForPipeNps(_pipe.NpsSize);
+                SyncAutoAreaAndNextFreeSerialFromPipe(_pipe.PipeName);
                 SelectShoeCode(PipeSizeTable.GetShoeHeightCode(_pipe.InsulationThicknessMm));
                 SelectMaterialCode(_pipe.MaterialCode);
                 if (_selectedStd != null && _selectedStd.UsesShoeHeightCode)
@@ -1663,6 +1706,8 @@ namespace VfrPipeSupport.Revit
                 _pipe = pickedPipe;
                 _suppressEvents = true;
                 AutoSyncSubTypeForPipeNps(_pipe.NpsSize);
+                if (_chkAutoInc.Checked)
+                    SyncAutoAreaAndNextFreeSerialFromPipe(_pipe.PipeName);
                 if (_pipe.InsulationThicknessMm > 0)
                 {
                     string autoHc = PipeSizeTable.GetShoeHeightCode(_pipe.InsulationThicknessMm);
@@ -1900,12 +1945,44 @@ namespace VfrPipeSupport.Revit
 
         private void IncrementSerialBox()
         {
-            int n;
-            if (int.TryParse(_txtSerial.Text.Trim(), out n))
+            var existingTags = new List<string>();
+            if (_mtoLedger != null && _mtoLedger.Records != null)
             {
-                int w = Math.Max(3, _txtSerial.Text.Trim().Length);
-                _txtSerial.Text = (n + 1).ToString(CultureInfo.InvariantCulture).PadLeft(w, '0');
+                foreach (var r in _mtoLedger.Records)
+                    if (r != null && !string.IsNullOrEmpty(r.SupportTag))
+                        existingTags.Add(r.SupportTag);
             }
+            int w = Math.Max(3, _txtSerial.Text.Trim().Length);
+            string nextSer = SupportCodingEngine.FindNextAvailableSerial(existingTags, _txtArea.Text.Trim(), w);
+
+            int curN, nextN;
+            if (int.TryParse(_txtSerial.Text.Trim(), out curN) &&
+                int.TryParse(nextSer, out nextN) &&
+                curN >= nextN)
+            {
+                nextSer = (curN + 1).ToString(CultureInfo.InvariantCulture).PadLeft(w, '0');
+            }
+            _txtSerial.Text = nextSer;
+        }
+
+        private void SyncAutoAreaAndNextFreeSerialFromPipe(string pipeName)
+        {
+            if (!string.IsNullOrEmpty(pipeName))
+            {
+                string autoArea = SupportCodingEngine.ExtractAreaFromPipeName(pipeName, _txtArea.Text.Trim());
+                if (!string.IsNullOrEmpty(autoArea))
+                    _txtArea.Text = autoArea;
+            }
+
+            var existingTags = new List<string>();
+            if (_mtoLedger != null && _mtoLedger.Records != null)
+            {
+                foreach (var r in _mtoLedger.Records)
+                    if (r != null && !string.IsNullOrEmpty(r.SupportTag))
+                        existingTags.Add(r.SupportTag);
+            }
+            int w = Math.Max(3, _txtSerial.Text.Trim().Length);
+            _txtSerial.Text = SupportCodingEngine.FindNextAvailableSerial(existingTags, _txtArea.Text.Trim(), w);
         }
 
         private static void SetNumSafe(NumericUpDown num, double val)

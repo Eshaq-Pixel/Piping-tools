@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text;
 using VfrPipeSupport.Core.Data;
 using VfrPipeSupport.Core.Models;
@@ -15,19 +16,35 @@ namespace VfrPipeSupport.Core.Engine
         {
             if (req == null || req.Standard == null) return "PS-001";
 
+            if (req.TagNamingMode == SupportTagNamingMode.CustomManual && !string.IsNullOrEmpty(req.CustomTagOverride))
+            {
+                string manual = req.CustomTagOverride.Trim().TrimStart('/');
+                if (manual.Length > 0) return manual;
+            }
+
             SupportStandardDef def = req.Standard;
+            string subType = def.UsesSubType
+                ? (string.IsNullOrEmpty(req.SubType) ? def.DefaultSubType : req.SubType.Trim().ToUpperInvariant())
+                : "";
+            string area = string.IsNullOrEmpty(req.AreaNo) ? "100" : SanitizeToken(req.AreaNo);
+            string serial = string.IsNullOrEmpty(req.SerialNo) ? "001" : SanitizeToken(req.SerialNo);
+
+            if (req.TagNamingMode == SupportTagNamingMode.CompactAreaSerial)
+            {
+                return string.Format("PS-{0}-{1}", area, serial);
+            }
+            if (req.TagNamingMode == SupportTagNamingMode.StdAreaSerial)
+            {
+                return string.Format("{0}{1}-{2}-{3}", def.Code, subType, area, serial);
+            }
+
             string tpl = string.IsNullOrEmpty(def.CodingTemplate)
                 ? def.Code + "-{Size}-{Area}-{Serial}"
                 : def.CodingTemplate;
 
-            string subType = def.UsesSubType
-                ? (string.IsNullOrEmpty(req.SubType) ? def.DefaultSubType : req.SubType.Trim().ToUpperInvariant())
-                : "";
             string method = string.IsNullOrEmpty(req.FieldMethod) ? "S" : req.FieldMethod.Trim().ToUpperInvariant();
             string size = PipeSizeTable.FormatSizeForCode(req.Pipe != null ? req.Pipe.NpsSize : "6\"");
             string mother = PipeSizeTable.FormatSizeForCode(req.MotherPipeSize);
-            string area = string.IsNullOrEmpty(req.AreaNo) ? "100" : SanitizeToken(req.AreaNo);
-            string serial = string.IsNullOrEmpty(req.SerialNo) ? "001" : SanitizeToken(req.SerialNo);
             string matl = string.IsNullOrEmpty(req.MaterialCode) ? "K" : req.MaterialCode.Trim().ToUpperInvariant();
             string hCode = string.IsNullOrEmpty(req.ShoeHeightCode) ? "b" : req.ShoeHeightCode.Trim().ToLowerInvariant();
             string longFlag = (def.UsesLongerShoeOption && req.LongerShoe) ? "L" : "";
@@ -177,6 +194,131 @@ namespace VfrPipeSupport.Core.Engine
                 if (areaIdx >= 1)
                     target.AreaNo = parts[areaIdx].Trim();
             }
+        }
+
+        /// <summary>
+        /// Automatically extracts the Plant Area / Unit number from a pipe line name
+        /// (e.g. "/100-P-6001-A1A" -> "100", "/6\"-P-2045-CS150" -> "200", "U35-CW-101" -> "35").
+        /// </summary>
+        public static string ExtractAreaFromPipeName(string pipeName, string fallbackArea)
+        {
+            string fb = string.IsNullOrEmpty(fallbackArea) ? "100" : fallbackArea.Trim();
+            if (string.IsNullOrEmpty(pipeName)) return fb;
+
+            string clean = pipeName.Trim().TrimStart('/');
+            string[] parts = clean.Split(new[] { '-', '_', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2) return fb;
+
+            string p0 = parts[0].Trim();
+            // If first token is NOT a pipe size (like 4", 6", 1/2", DN100), check if it's an Area/Unit token (e.g. "100", "204", "U10", "A20")
+            bool p0IsInchSize = p0.IndexOf('"') >= 0 || p0.IndexOf('/') >= 0 ||
+                                p0.StartsWith("DN", StringComparison.OrdinalIgnoreCase) ||
+                                p0.EndsWith("IN", StringComparison.OrdinalIgnoreCase);
+
+            if (!p0IsInchSize)
+            {
+                string trimmedPrefix = p0;
+                if ((trimmedPrefix.StartsWith("U", StringComparison.OrdinalIgnoreCase) ||
+                     trimmedPrefix.StartsWith("A", StringComparison.OrdinalIgnoreCase)) &&
+                    trimmedPrefix.Length > 1 && char.IsDigit(trimmedPrefix[1]))
+                {
+                    trimmedPrefix = trimmedPrefix.Substring(1);
+                }
+
+                int num0;
+                if (int.TryParse(trimmedPrefix, out num0) && num0 > 0)
+                {
+                    // Distinguish Unit/Area code (e.g. 100-P-6001, 200-CW-01) from metric DN (e.g. 150-P-150CS-BW-001)
+                    // If token 2 is a 4-digit line number starting with unit digits (e.g. 6001), or num0 is not a standard metric DN, use p0
+                    if (parts.Length >= 3)
+                    {
+                        int seqCand;
+                        if (int.TryParse(parts[2], out seqCand) && seqCand >= 1000)
+                            return trimmedPrefix;
+                    }
+                    if (num0 >= 100 && num0 != 150 && num0 != 200 && num0 != 250 && num0 != 300 && num0 != 400 && num0 != 500 && num0 != 600)
+                        return trimmedPrefix;
+                }
+            }
+
+            // Standard EPC format: <Size>-<Service>-<Unit+Seq>-<Spec> (e.g. 6"-P-1005-A1A -> Area 100; 4"-CW-2041-B1B -> Area 200 or 20)
+            for (int i = 1; i < parts.Length; i++)
+            {
+                string tok = parts[i].Trim();
+                int seq;
+                if (tok.Length >= 4 && int.TryParse(tok, out seq))
+                {
+                    // 4-digit line number (e.g. 1005 -> Area 100, 2041 -> Area 200 if 3rd digit 0 else first 2 digits + "0")
+                    return tok.Substring(0, 2) + "0";
+                }
+            }
+
+            return fb;
+        }
+
+        /// <summary>
+        /// Scans existing support tags in the project/zone/ledger and returns the next unused serial number (e.g. "004")
+        /// so support tags never collide across sessions.
+        /// </summary>
+        public static string FindNextAvailableSerial(IEnumerable<string> existingTags, string areaNo, int minDigits)
+        {
+            int width = Math.Max(3, minDigits);
+            if (existingTags == null) return "1".PadLeft(width, '0');
+
+            string cleanArea = string.IsNullOrEmpty(areaNo) ? "" : SanitizeToken(areaNo);
+            int maxSerial = 0;
+
+            foreach (string rawTag in existingTags)
+            {
+                if (string.IsNullOrEmpty(rawTag)) continue;
+                string tag = rawTag.Trim().TrimStart('/');
+                string[] parts = tag.Split('-');
+                if (parts.Length < 2) continue;
+
+                // Filter by matching area token if present in tag
+                if (!string.IsNullOrEmpty(cleanArea) && parts.Length >= 3)
+                {
+                    bool areaFound = false;
+                    for (int i = 1; i < parts.Length - 1; i++)
+                    {
+                        if (string.Equals(parts[i], cleanArea, StringComparison.OrdinalIgnoreCase))
+                        {
+                            areaFound = true;
+                            break;
+                        }
+                    }
+                    if (!areaFound) continue;
+                }
+
+                // Locate numeric serial token (either last token "003" / "003K" or second-to-last before "-bLP")
+                for (int idx = parts.Length - 1; idx >= Math.Max(1, parts.Length - 2); idx--)
+                {
+                    string cand = parts[idx].Trim();
+                    if (cand.Length == 0) continue;
+
+                    // Skip shoe height suffix tokens like "b", "cL", "dLP"
+                    char c0 = char.ToLowerInvariant(cand[0]);
+                    if ((c0 == 'b' || c0 == 'c' || c0 == 'd' || c0 == 'e') && (cand.Length == 1 || !char.IsDigit(cand[1])))
+                        continue;
+
+                    // Strip trailing material / pad letters (e.g. "014K" -> "014", "005KP" -> "005")
+                    int endDigits = 0;
+                    while (endDigits < cand.Length && char.IsDigit(cand[endDigits]))
+                        endDigits++;
+
+                    if (endDigits >= 2)
+                    {
+                        int parsed;
+                        if (int.TryParse(cand.Substring(0, endDigits), out parsed) && parsed > maxSerial && parsed < 99999)
+                        {
+                            maxSerial = parsed;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            return (maxSerial + 1).ToString().PadLeft(width, '0');
         }
     }
 }
