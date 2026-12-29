@@ -1144,6 +1144,87 @@ namespace VfrPipeSupport.Aveva
             return sites;
         }
 
+        public string GetActiveCeScopeExpression(out string displayLabel)
+        {
+            displayLabel = "";
+            try
+            {
+                string outPath = Path.Combine(Path.GetTempPath(), "vfr_ps_ce_scope.txt");
+                string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_ce_scope.mac");
+                if (File.Exists(outPath)) File.Delete(outPath);
+                string pmlOut = outPath.Replace("\\", "/");
+
+                var sb = new StringBuilder();
+                sb.AppendLine("ONERROR CONTINUE");
+                sb.AppendLine("!out = object ARRAY()");
+                sb.AppendLine("!cur = !!CE");
+                sb.AppendLine("DO !i FROM 1 TO 6");
+                sb.AppendLine("  !tp = ''");
+                sb.AppendLine("  !tp = !cur.type.upcase()");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    BREAK");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  IF (!tp EQ 'WORL' OR !tp EQ 'WORLD' OR !tp EQ '') THEN");
+                sb.AppendLine("    BREAK");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("  IF (!tp EQ 'SITE' OR !tp EQ 'ZONE' OR !tp EQ 'PIPE') THEN");
+                sb.AppendLine("    !nm = !cur.name");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      !nm = ''");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    !rf = !cur.ref.string()");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      !rf = ''");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    !out.append('TYPE=' + !tp)");
+                sb.AppendLine("    !out.append('NAME=' + !nm)");
+                sb.AppendLine("    !out.append('REF=' + !rf)");
+                sb.AppendLine("    BREAK");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("  !cur = !cur.owner");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    BREAK");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("ENDDO");
+                sb.AppendFormat("!f = object FILE('{0}')\r\n", pmlOut);
+                sb.AppendLine("!f.writefile('OVERWRITE', !out)");
+
+                _isInternalBusy = true;
+                try
+                {
+                    File.WriteAllText(macPath, sb.ToString(), Encoding.ASCII);
+                    RunMacroFile(macPath);
+                }
+                finally
+                {
+                    _isInternalBusy = false;
+                }
+
+                if (File.Exists(outPath))
+                {
+                    var d = ParseKeyValues(File.ReadAllLines(outPath));
+                    string tp = Get(d, "TYPE");
+                    string nm = Get(d, "NAME");
+                    string rf = Get(d, "REF");
+                    if (!string.IsNullOrEmpty(nm) && !nm.StartsWith("="))
+                    {
+                        string expr = nm.StartsWith("/") ? nm : ("/" + nm);
+                        displayLabel = tp + " " + expr;
+                        return expr;
+                    }
+                    if (!string.IsNullOrEmpty(rf) && rf != "=0/0")
+                    {
+                        displayLabel = tp + " " + rf;
+                        return rf;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return "";
+        }
+
         public List<ScannedPipeLineClassItem> ScanPipingLineClasses(string siteScope, out string statusMessage)
         {
             var list = new List<ScannedPipeLineClassItem>();
@@ -1156,7 +1237,8 @@ namespace VfrPipeSupport.Aveva
 
                 string cleanSite = (siteScope ?? "").Trim();
                 bool allSites = string.IsNullOrEmpty(cleanSite) || cleanSite.StartsWith("(");
-                if (!allSites && !cleanSite.StartsWith("/")) cleanSite = "/" + cleanSite;
+                if (!allSites && !cleanSite.StartsWith("/") && !cleanSite.StartsWith("="))
+                    cleanSite = "/" + cleanSite;
 
                 var sb = new StringBuilder();
                 sb.AppendLine("ONERROR CONTINUE");
@@ -1169,10 +1251,14 @@ namespace VfrPipeSupport.Aveva
                     sb.AppendLine("HANDLE ANY");
                     sb.AppendLine("  !pipes = object ARRAY()");
                     sb.AppendLine("ELSEHANDLE NONE");
-                    sb.AppendLine("  VAR !pipes COLLECT ALL PIPE FOR CE");
-                    sb.AppendLine("  HANDLE ANY");
-                    sb.AppendLine("    !pipes = object ARRAY()");
-                    sb.AppendLine("  ENDHANDLE");
+                    sb.AppendLine("  IF (!!CE.type EQ 'PIPE') THEN");
+                    sb.AppendLine("    !pipes.append(!!CE.ref.string())");
+                    sb.AppendLine("  ELSE");
+                    sb.AppendLine("    VAR !pipes COLLECT ALL PIPE FOR CE");
+                    sb.AppendLine("    HANDLE ANY");
+                    sb.AppendLine("      !pipes = object ARRAY()");
+                    sb.AppendLine("    ENDHANDLE");
+                    sb.AppendLine("  ENDIF");
                     sb.AppendLine("ENDHANDLE");
                 }
                 else
@@ -1306,12 +1392,9 @@ namespace VfrPipeSupport.Aveva
                     {
                         foreach (string ps in pspecs)
                         {
+                            string safePs = ps.Replace("'", "");
                             sb.AppendFormat(CultureInfo.InvariantCulture,
-                                "export autocolour ALL PIPE WITH (PSPEC EQ {0}) colour {1}\r\n", ps, kv.Value);
-                            sb.AppendLine("HANDLE ANY");
-                            sb.AppendLine("ENDHANDLE");
-                            sb.AppendFormat(CultureInfo.InvariantCulture,
-                                "export autocolour ALL BRAN WITH (PSPEC EQ {0}) colour {1}\r\n", ps, kv.Value);
+                                "export autocolour ALL ( PIPE BRAN ) WITH ( NAME OF PSPE EQ '{0}' ) colour {1}\r\n", safePs, kv.Value);
                             sb.AppendLine("HANDLE ANY");
                             sb.AppendLine("ENDHANDLE");
                         }
@@ -1335,12 +1418,9 @@ namespace VfrPipeSupport.Aveva
                 {
                     foreach (string ps in pspecs)
                     {
+                        string safePs = ps.Replace("'", "");
                         sb.AppendFormat(CultureInfo.InvariantCulture,
-                            "AUTOCOLOUR ALL PIPE WITH (PSPEC EQ {0}) COLOUR {1} TRANSLUCENCY 0 EDGES OFF\r\n", ps, kv.Value);
-                        sb.AppendLine("HANDLE ANY");
-                        sb.AppendLine("ENDHANDLE");
-                        sb.AppendFormat(CultureInfo.InvariantCulture,
-                            "AUTOCOLOUR ALL BRAN WITH (PSPEC EQ {0}) COLOUR {1} TRANSLUCENCY 0 EDGES OFF\r\n", ps, kv.Value);
+                            "AUTOCOLOUR ALL ( PIPE BRAN ) WITH ( NAME OF PSPE EQ '{0}' ) COLOUR {1} TRANSLUCENCY 0 EDGES OFF\r\n", safePs, kv.Value);
                         sb.AppendLine("HANDLE ANY");
                         sb.AppendLine("ENDHANDLE");
                     }
@@ -1511,6 +1591,17 @@ namespace VfrPipeSupport.Aveva
                     return false;
                 }
 
+                // Ensure pipes are scanned if caller passed empty list
+                if (pipes == null || pipes.Count == 0)
+                {
+                    string scanMsg;
+                    pipes = ScanPipingLineClasses(siteScope, out scanMsg);
+                }
+
+                // Directly stamp Line Class colour indices onto EVERY PIPE, BRAN, and child component CNTB (ELBO, FLAN, TEE, VALV, REDU, TUBI)
+                // AND write full 24-bit RGB COLR chunks right before END: so Navisworks (.rvm / .nwd) displays 100% vivid colors!
+                PdmsRvmColorStats colStats = PdmsRvmIfcEngine.ApplyLineClassColorsToRvmFile(stageRvm, pipes, classColors);
+
                 File.Copy(stageRvm, finalRvmPath, true);
                 try { File.Delete(stageRvm); } catch { }
 
@@ -1523,15 +1614,151 @@ namespace VfrPipeSupport.Aveva
                 bool compiledNwd = LineClassColorManager.TryCompileToNwdWithNavisworks(new[] { finalRvmPath }, finalNwdPath, out nwdNote);
 
                 statusMessage = compiledNwd
-                    ? string.Format("فایل رنگی RVM و فایل نهایی Navisworks (.NWD) بر اساس کلاس خط با موفقیت ساخته شدند:\r\n• NWD: {0}\r\n• RVM: {1}\r\n• XML Profile: {2}",
-                        finalNwdPath, finalRvmPath, xmlPath)
-                    : string.Format("فایل سه‌بعدی رنگی RVM (با EXPORT AUTOCOLOUR ON بر اساس کلاس خط) با موفقیت تولید شد:\r\n• RVM: {0}\r\n• XML Profile: {1}\r\n\r\nفایل RVM را مستقیماً در Navisworks باز کرده و Save As .NWD بزنید؛ رنگ تمام کلاس‌های خط درون آن اعمال شده است.",
-                        finalRvmPath, xmlPath);
+                    ? string.Format("فایل رنگی RVM و فایل نهایی Navisworks (.NWD) با اعمال مستقیم رنگ RGB روی {0} المان در {1} کلاس خط با موفقیت ساخته شدند:\r\n• NWD: {2}\r\n• RVM: {3}",
+                        colStats.ColoredContainers, colStats.DistinctClassesColored, finalNwdPath, finalRvmPath)
+                    : string.Format("فایل سه‌بعدی رنگی RVM با تزریق مستقیم رنگ RGB روی {0} المان ({1} خط لوله در {2} کلاس خط) با موفقیت ساخته شد:\r\n• RVM: {3}\r\n\r\nفایل RVM را مستقیماً در Navisworks باز کنید؛ تمام رنگ‌های کلاس خط در جدول COLR و تمام اتصالات اعمال شده است.",
+                        colStats.ColoredContainers, colStats.MatchedPipes, colStats.DistinctClassesColored, finalRvmPath);
                 return true;
             }
             catch (Exception ex)
             {
                 statusMessage = "خطا در خروجی RVM / NWD: " + ex.Message;
+                return false;
+            }
+        }
+
+        public bool ExportPipingIfc(
+            string siteOrCeScope,
+            string targetIfcPath,
+            IList<ScannedPipeLineClassItem> pipes,
+            IDictionary<string, LineClassRgb> classColors,
+            PdmsIfcExportOptions options,
+            out PdmsIfcExportStats stats,
+            out string statusMessage)
+        {
+            stats = new PdmsIfcExportStats();
+            try
+            {
+                if (options == null) options = new PdmsIfcExportOptions();
+
+                string stageDir = @"C:\Users\Public\PipingToolsStage";
+                try { if (!Directory.Exists(stageDir)) Directory.CreateDirectory(stageDir); }
+                catch { stageDir = Path.GetTempPath().TrimEnd('\\', '/'); }
+
+                string stageRvm = Path.Combine(stageDir, "vfr_ifc_stage.rvm");
+                if (File.Exists(stageRvm)) File.Delete(stageRvm);
+
+                string cleanScope = (siteOrCeScope ?? "").Trim();
+                bool allSites = string.IsNullOrEmpty(cleanScope) || cleanScope.StartsWith("(");
+                var scopesToExport = new List<string>();
+                if (!allSites)
+                {
+                    if (!cleanScope.StartsWith("/") && !cleanScope.StartsWith("="))
+                        cleanScope = "/" + cleanScope;
+                    scopesToExport.Add(cleanScope);
+                }
+                else
+                {
+                    scopesToExport.AddRange(GetAvailablePipingSites());
+                }
+
+                string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_export_ifc_stage.mac");
+                var sb = new StringBuilder();
+                sb.AppendLine("ONERROR CONTINUE");
+                sb.AppendLine("repre tube on");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendLine("repre lev pipe 6");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendLine(options.IncludeInsulation ? "repre insu on transl 25" : "repre insu off");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+
+                sb.AppendLine("export system /expdri.so");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendFormat("export file \"{0}\"\r\n", stageRvm);
+                sb.AppendLine("export encoding utfeight");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendLine("export holes on");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendLine("export repr on");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+
+                if (scopesToExport.Count > 0)
+                {
+                    foreach (string sc in scopesToExport)
+                    {
+                        sb.AppendFormat("export {0}\r\n", sc);
+                        sb.AppendLine("HANDLE ANY");
+                        sb.AppendLine("ENDHANDLE");
+                    }
+                }
+                else
+                {
+                    sb.AppendLine("export ALL SITE");
+                    sb.AppendLine("HANDLE ANY");
+                    sb.AppendLine("ENDHANDLE");
+                }
+                sb.AppendLine("export finish");
+
+                _isInternalBusy = true;
+                try
+                {
+                    File.WriteAllText(macPath, sb.ToString(), Encoding.ASCII);
+                    RunMacroFile(macPath);
+                }
+                finally
+                {
+                    _isInternalBusy = false;
+                }
+
+                if (!File.Exists(stageRvm) || new FileInfo(stageRvm).Length == 0)
+                {
+                    statusMessage = "استخراج هندسه سه‌بعدی از PDMS ناموفق بود. مطمئن شوید محدوده انتخابی دارای لوله‌کشی سه‌بعدی است.";
+                    return false;
+                }
+
+                if (pipes == null || pipes.Count == 0)
+                {
+                    string scanMsg;
+                    pipes = ScanPipingLineClasses(siteOrCeScope, out scanMsg);
+                }
+
+                stats = PdmsRvmIfcEngine.ConvertRvmToIfcFile(stageRvm, targetIfcPath, pipes, classColors, options);
+                try { File.Delete(stageRvm); } catch { }
+
+                if (stats.ExportedElements == 0)
+                {
+                    statusMessage = "هیچ المان سه‌بعدی لوله‌کشی در محدوده انتخابی برای تبدیل به IFC یافت نشد.";
+                    return false;
+                }
+
+                string schemaLabel = options.UseIfc4 ? "IFC4 Reference View" : "IFC2x3 Coordination View 2.0";
+                statusMessage = string.Format(
+                    "مدل سه‌بعدی استاندارد {0} خطوط لوله با موفقیت تولید شد:\r\n" +
+                    "• تعداد خطوط لوله (IfcSystem): {1} لاین\r\n" +
+                    "• تعداد المان‌های BIM (لوله، زانویی، فلنج، سه‌راهی، شیرآلات): {2} المان\r\n" +
+                    "• احجام تحلیلی دقیق (Analytical Cylinders/Boxes): {3} عدد\r\n" +
+                    "• احجام منحنی و چندوجهی (Elbows / Reducers / Valves Brep): {4} عدد\r\n" +
+                    "• تعداد فایل IFC خروجی: {5}\r\n" +
+                    "• مسیر ذخیره: {6}",
+                    schemaLabel,
+                    stats.ExportedPipes,
+                    stats.ExportedElements,
+                    stats.AnalyticalSolids,
+                    stats.BrepSolids,
+                    stats.OutputFiles.Count,
+                    options.SeparateFilePerLine ? (Path.GetDirectoryName(targetIfcPath) ?? targetIfcPath) : targetIfcPath);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                statusMessage = "خطا در تولید فایل IFC از PDMS: " + ex.Message;
                 return false;
             }
         }

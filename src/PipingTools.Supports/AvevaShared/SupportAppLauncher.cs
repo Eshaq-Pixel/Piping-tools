@@ -29,6 +29,7 @@ namespace VfrPipeSupport.Aveva
     public class SupportAppLauncher
     {
         private static MainSupportForm _activeForm;
+        private static PdmsIfcExportForm _activeIfcForm;
         private static AvevaHostBridge _activeBridge;
 
         [PMLNetCallable()]
@@ -39,6 +40,33 @@ namespace VfrPipeSupport.Aveva
         [PMLNetCallable()]
         public void Assign(SupportAppLauncher that)
         {
+        }
+
+        /// <summary>
+        /// Opens the modeless 3D Piping BIM IFC Exporter window directly inside PDMS / E3D (callable via !!vfrifc()).
+        /// </summary>
+        [PMLNetCallable()]
+        public void ShowIfcExporter()
+        {
+            try
+            {
+                if (_activeIfcForm != null && !_activeIfcForm.IsDisposed)
+                {
+                    _activeIfcForm.BringToFront();
+                    _activeIfcForm.Focus();
+                    return;
+                }
+
+                var bridge = _activeBridge ?? new AvevaHostBridge();
+                _activeIfcForm = new PdmsIfcExportForm(bridge);
+                _activeIfcForm.FormClosed += (s, e) => { _activeIfcForm = null; };
+                _activeIfcForm.Show();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Failed to open PDMS Piping IFC Exporter:\r\n" + ex.Message,
+                    "PDMS IFC Exporter Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         /// <summary>

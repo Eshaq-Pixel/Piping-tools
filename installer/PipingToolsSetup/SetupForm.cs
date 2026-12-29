@@ -78,10 +78,10 @@ namespace VfrEngineeringSuite.Setup
 
             _chkPdmsSupport = new CheckBox
             {
-                Text = "Install Pipe Support Generator (119 Standards + MTO + Design Toolbar Button)",
+                Text = "Install Pipe Support Studio (119 Standards + MTO + 3D Piping IFC & Colored RVM/NWD Exporter)",
                 Left = 14,
                 Top = 58,
-                Width = 670,
+                Width = 680,
                 Checked = true
             };
             _chkPdmsPlan = new CheckBox

@@ -70,7 +70,7 @@ namespace VfrPipeSupport.Core.Engine
         public const string DeveloperLinkedIn = "https://www.linkedin.com/in/eshaq-sadeghi/";
 
         // Official AVEVA PDMS 12.1 SP4 Review / Navisworks standard colour table (%PDMSDFLTS%/des-colours)
-        private static readonly PdmsStandardColour[] PdmsReviewColours = new[]
+        public static readonly PdmsStandardColour[] PdmsReviewColours = new[]
         {
             new PdmsStandardColour(7,  "Blue",         37,  99, 235),
             new PdmsStandardColour(3,  "Orange",      234,  88,  12),

@@ -634,9 +634,9 @@ namespace VfrPipeSupport.UI
             {
                 var btnApply3D = new Button
                 {
-                    Text = "■ اعمال رنگ در نمای 3D PDMS",
+                    Text = "■ اعمال رنگ در 3D PDMS",
                     Location = new Point(14, 34),
-                    Width = 210,
+                    Width = 186,
                     Height = 36
                 };
                 VfrBrandingBar.StyleModernButton(btnApply3D, VfrBrandingBar.AccentBlue, Color.White, true);
@@ -644,13 +644,23 @@ namespace VfrPipeSupport.UI
 
                 var btnExportNwd = new Button
                 {
-                    Text = "» خروجی رنگی Navisworks (RVM / NWD)",
-                    Location = new Point(234, 34),
-                    Width = 266,
+                    Text = "» خروجی رنگی RVM / NWD",
+                    Location = new Point(208, 34),
+                    Width = 204,
                     Height = 36
                 };
                 VfrBrandingBar.StyleModernButton(btnExportNwd, VfrBrandingBar.AccentGreen, Color.White, true);
                 btnExportNwd.Click += OnExportAvevaRvmNwdClick;
+
+                var btnExportIfc = new Button
+                {
+                    Text = "» خروجی IFC لوله‌ها",
+                    Location = new Point(420, 34),
+                    Width = 176,
+                    Height = 36
+                };
+                VfrBrandingBar.StyleModernButton(btnExportIfc, Color.FromArgb(14, 116, 144), Color.White, true);
+                btnExportIfc.Click += OnOpenIfcExporterClick;
 
                 var btnSaveClose = new Button
                 {
@@ -670,6 +680,7 @@ namespace VfrPipeSupport.UI
 
                 footer.Controls.Add(btnApply3D);
                 footer.Controls.Add(btnExportNwd);
+                footer.Controls.Add(btnExportIfc);
                 footer.Controls.Add(btnSaveClose);
             }
             else
@@ -934,6 +945,23 @@ namespace VfrPipeSupport.UI
             {
                 Cursor = Cursors.Default;
             }
+        }
+
+        private PdmsIfcExportForm _ifcForm;
+
+        private void OnOpenIfcExporterClick(object sender, EventArgs e)
+        {
+            if (_avevaHost == null) return;
+            LineClassColorManager.SaveColors(_colorMap);
+            if (_ifcForm != null && !_ifcForm.IsDisposed)
+            {
+                _ifcForm.BringToFront();
+                _ifcForm.Activate();
+                return;
+            }
+            _ifcForm = new PdmsIfcExportForm(_avevaHost, _colorMap);
+            _ifcForm.FormClosed += (s, args) => { _ifcForm = null; };
+            _ifcForm.Show(this);
         }
 
         private void OnExportAvevaRvmNwdClick(object sender, EventArgs e)

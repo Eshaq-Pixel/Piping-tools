@@ -43,12 +43,13 @@ namespace VfrPipeSupport.UI
     }
 
     /// <summary>
-    /// Optional interface implemented by AVEVA PDMS 12.1 SP4 &amp; AVEVA E3D bridges to color pipes by Line Class (PSPEC)
-    /// and export colored RVM / NWD models for Navisworks.
+    /// Optional interface implemented by AVEVA PDMS 12.1 SP4 &amp; AVEVA E3D bridges to color pipes by Line Class (PSPEC),
+    /// export colored RVM / NWD models for Navisworks, and export 3D BIM Piping .IFC models.
     /// </summary>
     public interface INwdLineClassHost
     {
         List<string> GetAvailablePipingSites();
+        string GetActiveCeScopeExpression(out string displayLabel);
         List<VfrPipeSupport.Core.Engine.ScannedPipeLineClassItem> ScanPipingLineClasses(string siteScope, out string statusMessage);
         bool ApplyLineClassColorsIn3DView(
             IList<VfrPipeSupport.Core.Engine.ScannedPipeLineClassItem> pipes,
@@ -59,6 +60,14 @@ namespace VfrPipeSupport.UI
             string targetRvmOrNwdPath,
             IList<VfrPipeSupport.Core.Engine.ScannedPipeLineClassItem> pipes,
             IDictionary<string, VfrPipeSupport.Core.Engine.LineClassRgb> classColors,
+            out string statusMessage);
+        bool ExportPipingIfc(
+            string siteOrCeScope,
+            string targetIfcPath,
+            IList<VfrPipeSupport.Core.Engine.ScannedPipeLineClassItem> pipes,
+            IDictionary<string, VfrPipeSupport.Core.Engine.LineClassRgb> classColors,
+            VfrPipeSupport.Core.Engine.PdmsIfcExportOptions options,
+            out VfrPipeSupport.Core.Engine.PdmsIfcExportStats stats,
             out string statusMessage);
     }
 

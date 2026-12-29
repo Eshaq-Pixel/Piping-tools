@@ -96,6 +96,7 @@ namespace VfrPipeSupport.UI
         private Button _btnSafeDeleteSuppAtta;
         private bool _3dTagsVisible;
         private LineClassColorForm _nwdColorForm;
+        private PdmsIfcExportForm _ifcExportForm;
         private Label _lblStdInfo;
         private Label _lblWarnings;
         private SupportSchematicControl _schematic;
@@ -884,20 +885,32 @@ namespace VfrPipeSupport.UI
 
             var btnNwdColors = new Button
             {
-                Text = "■ NWD Line Colors",
-                Width = 146,
+                Text = "■ NWD Colors",
+                Width = 112,
                 Height = 34,
-                Font = new Font("Segoe UI", 8.8F, FontStyle.Bold),
+                Font = new Font("Segoe UI", 8.6F, FontStyle.Bold),
                 Visible = (_host is INwdLineClassHost)
             };
             VfrBrandingBar.StyleModernButton(btnNwdColors, VfrBrandingBar.AccentBlue, Color.White, true);
             btnNwdColors.Click += OnOpenNwdLineClassColorsClick;
+
+            var btnIfcExport = new Button
+            {
+                Text = "» Export IFC",
+                Width = 108,
+                Height = 34,
+                Font = new Font("Segoe UI", 8.6F, FontStyle.Bold),
+                Visible = (_host is INwdLineClassHost)
+            };
+            VfrBrandingBar.StyleModernButton(btnIfcExport, Color.FromArgb(14, 116, 144), Color.White, true);
+            btnIfcExport.Click += OnOpenPdmsIfcExporterClick;
 
             actionBar.Controls.Add(btnCreate);
             actionBar.Controls.Add(_btnExitEditMode);
             actionBar.Controls.Add(_btnEditSupportBottom);
             actionBar.Controls.Add(btnMto);
             actionBar.Controls.Add(btnNwdColors);
+            actionBar.Controls.Add(btnIfcExport);
             actionBar.Controls.Add(btnExport);
             actionBar.Controls.Add(btnCopy);
             actionBar.Controls.Add(btnConfig);
@@ -1903,6 +1916,23 @@ namespace VfrPipeSupport.UI
                 _btnToggle3DTags.ForeColor = _3dTagsVisible ? Color.White : Color.FromArgb(3, 105, 161);
             }
             SetStatus(msg);
+        }
+
+        private void OnOpenPdmsIfcExporterClick(object sender, EventArgs e)
+        {
+            var nwdHost = _host as INwdLineClassHost;
+            if (nwdHost == null) return;
+
+            if (_ifcExportForm != null && !_ifcExportForm.IsDisposed)
+            {
+                _ifcExportForm.BringToFront();
+                _ifcExportForm.Activate();
+                return;
+            }
+
+            _ifcExportForm = new PdmsIfcExportForm(nwdHost);
+            _ifcExportForm.FormClosed += (s, args) => { _ifcExportForm = null; };
+            _ifcExportForm.Show(this);
         }
 
         private void OnOpenNwdLineClassColorsClick(object sender, EventArgs e)

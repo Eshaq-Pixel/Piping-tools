@@ -170,11 +170,25 @@ namespace VfrEngineeringSuite.Setup
                     ExtractResource("vfrsupportpickcb.pmlfnc", Path.Combine(desFuncDir, "vfrsupportpickcb.pmlfnc"), log);
                     ExtractResource("vfrsupport16.png", Path.Combine(iconDir, "vfrsupport16.png"), log);
 
+                    string vfrIfcPml =
+                        "-- AVEVA PDMS 12.1 SP4 3D Piping BIM IFC Exporter Launcher\r\n" +
+                        "define function !!vfrifc()\r\n" +
+                        "  import 'VfrPipeSupport.Pdms'\r\n" +
+                        "  handle (1000,0)\r\n" +
+                        "  endhandle\r\n" +
+                        "  using namespace 'VfrPipeSupport.Aveva'\r\n" +
+                        "  !app = object SupportAppLauncher()\r\n" +
+                        "  !app.ShowIfcExporter()\r\n" +
+                        "endfunction\r\n";
+                    File.WriteAllText(Path.Combine(desFuncDir, "vfrifc.pmlfnc"), vfrIfcPml, Encoding.ASCII);
+                    log("Installed PDMS Piping IFC Exporter PML function: " + Path.Combine(desFuncDir, "vfrifc.pmlfnc"));
+
                     RegisterInPmlIndex(pmlLib, new Dictionary<string, string>
                     {
                         { "vfrsupport.pmlfnc", "/design/functions/" },
                         { "vfrsupport_pdms.pmlfnc", "/design/functions/" },
                         { "vfrsupportpickcb.pmlfnc", "/design/functions/" },
+                        { "vfrifc.pmlfnc", "/design/functions/" },
                         { "vfrsupport16.png", "/icons/actions/" }
                     }, log);
 
@@ -267,6 +281,7 @@ namespace VfrEngineeringSuite.Setup
                 DeleteFileSafe(Path.Combine(pmlLib, @"design\functions\vfrsupport.pmlfnc"), log);
                 DeleteFileSafe(Path.Combine(pmlLib, @"design\functions\vfrsupport_pdms.pmlfnc"), log);
                 DeleteFileSafe(Path.Combine(pmlLib, @"design\functions\vfrsupportpickcb.pmlfnc"), log);
+                DeleteFileSafe(Path.Combine(pmlLib, @"design\functions\vfrifc.pmlfnc"), log);
                 DeleteFileSafe(Path.Combine(pmlLib, @"common\functions\pipingplan.pmlfnc"), log);
                 DeleteFileSafe(Path.Combine(pmlLib, @"icons\actions\vfrsupport16.png"), log);
                 DeleteFileSafe(Path.Combine(pmlLib, @"icons\actions\pipingplan16.png"), log);
@@ -454,7 +469,9 @@ namespace VfrEngineeringSuite.Setup
                 if (txt.Contains(target))
                 {
                     txt = txt.Replace(target,
-                        "  !menu.add('CALLBACK', 'Pipe Support Generator (119 Types)...', 'call !!vfrsupport()', 'vfrPipeSupportDes')\r\n  !menu.add('SEPARATOR')\r\n" + target);
+                        "  !menu.add('CALLBACK', 'Pipe Support Generator (119 Types)...', 'call !!vfrsupport()', 'vfrPipeSupportDes')\r\n" +
+                        "  !menu.add('CALLBACK', 'Piping 3D IFC & NWD Exporter...', 'call !!vfrifc()', 'vfrPipingIfcDes')\r\n" +
+                        "  !menu.add('SEPARATOR')\r\n" + target);
                     changed = true;
                 }
             }
@@ -465,7 +482,7 @@ namespace VfrEngineeringSuite.Setup
                 if (txt.Contains(target))
                 {
                     txt = txt.Replace(target,
-                        target + "\r\n  !menu.add('SEPARATOR')\r\n  !menu.add('CALLBACK', 'Pipe Support Generator (119 Types)...', 'call !!vfrsupport()', 'vfrPipeSupportUtil')");
+                        target + "\r\n  !menu.add('SEPARATOR')\r\n  !menu.add('CALLBACK', 'Pipe Support Generator (119 Types)...', 'call !!vfrsupport()', 'vfrPipeSupportUtil')\r\n  !menu.add('CALLBACK', 'Piping 3D IFC & NWD Exporter...', 'call !!vfrifc()', 'vfrPipingIfcUtil')");
                     changed = true;
                 }
             }

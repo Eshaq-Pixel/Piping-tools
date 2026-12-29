@@ -465,6 +465,183 @@ namespace PipingTools.Tests
                    VfrPipeSupport.Core.Engine.LineClassColorManager.DeveloperEmail == "sadeghi.isaac@gmail.com" &&
                    VfrPipeSupport.Core.Engine.LineClassColorManager.DeveloperLinkedIn.Contains("eshaq-sadeghi"),
                 "Suite sponsorship (Vista Faraz Bam Co.) and developer contact metadata verified");
+
+            // 5. Verify Binary RVM True-RGB Colour Stamper & PDMS 3D Piping BIM IFC Exporter (IFC2x3 & IFC4)
+            string synRvmPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "test_pdms_piping.rvm");
+            BuildSyntheticPdmsRvmFile(synRvmPath);
+
+            var synPipes = new List<VfrPipeSupport.Core.Engine.ScannedPipeLineClassItem>
+            {
+                new VfrPipeSupport.Core.Engine.ScannedPipeLineClassItem { PipeName = "/10\"-BA-005-45-A1K-N", RawPspec = "/A1K", LineClass = "A1K" },
+                new VfrPipeSupport.Core.Engine.ScannedPipeLineClassItem { PipeName = "/6\"-CWS-101-A1P-N", RawPspec = "/A1P", LineClass = "A1P" }
+            };
+            var synColors = new Dictionary<string, VfrPipeSupport.Core.Engine.LineClassRgb>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["A1K"] = new VfrPipeSupport.Core.Engine.LineClassRgb(220, 38, 38),
+                ["A1P"] = new VfrPipeSupport.Core.Engine.LineClassRgb(37, 99, 235)
+            };
+
+            var colStats = VfrPipeSupport.Core.Engine.PdmsRvmIfcEngine.ApplyLineClassColorsToRvmFile(synRvmPath, synPipes, synColors);
+            Assert(colStats.MatchedPipes == 2 && colStats.ColoredContainers >= 5 && colStats.DistinctClassesColored == 2,
+                $"ApplyLineClassColorsToRvmFile stamps distinct colors across all PIPE, BRAN, and child ELBO/REDU CNTB containers (colored={colStats.ColoredContainers})");
+
+            byte[] colRvmBytes = System.IO.File.ReadAllBytes(synRvmPath);
+            Assert(colRvmBytes.Length % 2048 == 0, "Colorized RVM preserves 2048-byte AVEVA block alignment");
+
+            string synIfc23 = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "test_pdms_piping_2x3.ifc");
+            var ifc23Stats = VfrPipeSupport.Core.Engine.PdmsRvmIfcEngine.ConvertRvmToIfcFile(
+                synRvmPath, synIfc23, synPipes, synColors,
+                new VfrPipeSupport.Core.Engine.PdmsIfcExportOptions { UseIfc4 = false });
+            string ifc23Text = System.IO.File.ReadAllText(synIfc23);
+            Assert(ifc23Stats.ExportedPipes == 2 && ifc23Stats.AnalyticalSolids >= 2 && ifc23Stats.BrepSolids >= 2,
+                $"ConvertRvmToIfcFile (IFC2X3) exports analytical pipe cylinders + curved elbow/reducer Breps (pipes={ifc23Stats.ExportedPipes}, elems={ifc23Stats.ExportedElements}, solids={ifc23Stats.ExportedSolids})");
+            Assert(ifc23Text.Contains("FILE_SCHEMA(('IFC2X3'));") &&
+                   ifc23Text.Contains("IFCFLOWSEGMENT(") &&
+                   ifc23Text.Contains("IFCFLOWFITTING(") &&
+                   ifc23Text.Contains("IFCEXTRUDEDAREASOLID(") &&
+                   ifc23Text.Contains("IFCFACETEDBREP(") &&
+                   ifc23Text.Contains("IFCCOLOURRGB('LineClass_A1K'") &&
+                   ifc23Text.Contains("IFCSYSTEM(") &&
+                   ifc23Text.Contains("Pset_PdmsPipingCommon") &&
+                   ifc23Text.Contains("END-ISO-10303-21;"),
+                "Generated IFC2X3 STEP file contains full BIM hierarchy, analytical & Brep solids, LineClass RGB styles, and Pset_PdmsPipingCommon");
+
+            string synIfc4 = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "test_pdms_piping_ifc4.ifc");
+            var ifc4Stats = VfrPipeSupport.Core.Engine.PdmsRvmIfcEngine.ConvertRvmToIfcFile(
+                synRvmPath, synIfc4, synPipes, synColors,
+                new VfrPipeSupport.Core.Engine.PdmsIfcExportOptions { UseIfc4 = true });
+            string ifc4Text = System.IO.File.ReadAllText(synIfc4);
+            Assert(ifc4Stats.ExportedPipes == 2 && ifc4Text.Contains("FILE_SCHEMA(('IFC4'));") && ifc4Text.Contains("IFCPIPESEGMENT(") && ifc4Text.Contains("IFCPIPEFITTING("),
+                "ConvertRvmToIfcFile (IFC4) generates native IFCPIPESEGMENT & IFCPIPEFITTING entities");
+
+            // Also verify against real exported PDMS 12.1 SP4 plant RVM if available on dev machine (on a temp copy)
+            string realDesktopRvm = @"C:\Users\sadeghi\Desktop\Piping_ByLineClass.rvm";
+            string realScanTxt = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vfr_ps_pipe_classes.txt");
+            if (System.IO.File.Exists(realDesktopRvm) && System.IO.File.Exists(realScanTxt))
+            {
+                var realPipes = new List<VfrPipeSupport.Core.Engine.ScannedPipeLineClassItem>();
+                var realClasses = new List<string>();
+                foreach (string ln in System.IO.File.ReadAllLines(realScanTxt))
+                {
+                    string[] tk = ln.Trim().Split('~');
+                    if (tk.Length >= 2)
+                    {
+                        string pName = tk[1].Trim();
+                        string pSpec = tk.Length >= 3 ? tk[2].Trim() : "";
+                        string cls = VfrPipeSupport.Core.Engine.LineClassColorManager.ExtractLineClass(pSpec, pName, "");
+                        realPipes.Add(new VfrPipeSupport.Core.Engine.ScannedPipeLineClassItem { PipeRef = tk[0].Trim(), PipeName = pName, RawPspec = pSpec, LineClass = cls });
+                        if (!realClasses.Contains(cls)) realClasses.Add(cls);
+                    }
+                }
+                var realColorMap = new Dictionary<string, VfrPipeSupport.Core.Engine.LineClassRgb>(StringComparer.OrdinalIgnoreCase);
+                VfrPipeSupport.Core.Engine.LineClassColorManager.AssignDistinctColorsForClasses(realClasses, realColorMap);
+
+                string tmpRealRvm = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "verify_real_pdms_colored.rvm");
+                System.IO.File.Copy(realDesktopRvm, tmpRealRvm, true);
+                var realColStats = VfrPipeSupport.Core.Engine.PdmsRvmIfcEngine.ApplyLineClassColorsToRvmFile(tmpRealRvm, realPipes, realColorMap);
+                Assert(realColStats.MatchedPipes > 100 && realColStats.ColoredContainers > 1000 && realColStats.DistinctClassesColored >= 5,
+                    $"Real 27.5MB PDMS Plant RVM colorized: {realColStats.MatchedPipes} pipes, {realColStats.ColoredContainers}/{realColStats.TotalContainers} containers across {realColStats.DistinctClassesColored} Line Classes");
+
+                // Test converting 5 real PDMS pipes from the 27.5MB plant RVM to IFC2x3
+                var filter5 = new HashSet<string>(realPipes.Take(5).Select(p => p.PipeName), StringComparer.OrdinalIgnoreCase);
+                string tmpRealIfc = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "verify_real_pdms_5lines.ifc");
+                var realIfcStats = VfrPipeSupport.Core.Engine.PdmsRvmIfcEngine.ConvertRvmToIfcFile(
+                    tmpRealRvm, tmpRealIfc, realPipes, realColorMap,
+                    new VfrPipeSupport.Core.Engine.PdmsIfcExportOptions { SelectedPipeNames = filter5 });
+                Assert(realIfcStats.ExportedPipes >= 3 && realIfcStats.ExportedSolids >= 10,
+                    $"Real PDMS Plant RVM -> 3D Piping IFC verified ({realIfcStats.ExportedPipes} lines, {realIfcStats.ExportedElements} BIM elements, {realIfcStats.ExportedSolids} 3D solids)");
+                try { System.IO.File.Delete(tmpRealRvm); System.IO.File.Delete(tmpRealIfc); } catch { }
+            }
+        }
+
+        private static void BuildSyntheticPdmsRvmFile(string path)
+        {
+            using (var ms = new System.IO.MemoryStream())
+            {
+                void W32(uint v)
+                {
+                    ms.WriteByte((byte)((v >> 24) & 0xFF));
+                    ms.WriteByte((byte)((v >> 16) & 0xFF));
+                    ms.WriteByte((byte)((v >> 8) & 0xFF));
+                    ms.WriteByte((byte)(v & 0xFF));
+                }
+                void WF(float f)
+                {
+                    byte[] fb = BitConverter.GetBytes(f);
+                    if (BitConverter.IsLittleEndian) Array.Reverse(fb);
+                    ms.Write(fb, 0, 4);
+                }
+                void WTag(string t) { for (int i = 0; i < 4; i++) W32(t[i]); }
+                void WCntb(string name, uint col)
+                {
+                    uint start = (uint)ms.Position;
+                    byte[] nb = System.Text.Encoding.UTF8.GetBytes(name + "\0");
+                    int padLen = ((nb.Length + 3) / 4) * 4;
+                    uint next = start + 32u + (uint)padLen + 16u;
+                    WTag("CNTB"); W32(next); W32(1); W32(2); W32((uint)(padLen / 4));
+                    ms.Write(nb, 0, nb.Length);
+                    for (int i = nb.Length; i < padLen; i++) ms.WriteByte(0);
+                    WF(0); WF(0); WF(0); W32(col);
+                }
+                void WCnte()
+                {
+                    uint start = (uint)ms.Position;
+                    WTag("CNTE"); W32(start + 28u); W32(1); W32(2);
+                }
+                void WPrimHeader(int kind, int paramFloatCount)
+                {
+                    uint start = (uint)ms.Position;
+                    uint next = start + 104u + (uint)(paramFloatCount * 4);
+                    WTag("PRIM"); W32(next); W32(1); W32(1); W32((uint)kind);
+                    // Orthonormal 0.001 mm->m 3x4 column-major matrix at (10m, 20m, 5m)
+                    WF(0.001f); WF(0f); WF(0f);
+                    WF(0f); WF(0.001f); WF(0f);
+                    WF(0f); WF(0f); WF(0.001f);
+                    WF(10.0f); WF(20.0f); WF(5.0f);
+                    // 6 bbox floats
+                    for (int i = 0; i < 6; i++) WF(0f);
+                }
+
+                // HEAD & MODL
+                uint hStart = (uint)ms.Position;
+                WTag("HEAD"); W32(hStart + 28u); W32(1); W32(2);
+                uint mStart = (uint)ms.Position;
+                WTag("MODL"); W32(mStart + 28u); W32(1); W32(1);
+
+                WCntb("/PIPING", 1);
+                WCntb("/ZONE-PIPING-01", 1);
+
+                // Pipe 1 (A1K): Tube (Kind 8) + 90-deg Elbow (Kind 4)
+                WCntb("/10\"-BA-005-45-A1K-N", 1);
+                WCntb("/10\"-BA-005-45-A1K-N/B1", 1);
+                WPrimHeader(8, 2); WF(136.5f); WF(3500.0f); // 10" straight tube
+                WCntb("ELBOW 1 of BRANCH /10\"-BA-005-45-A1K-N/B1", 1);
+                WPrimHeader(4, 3); WF(381.0f); WF(136.5f); WF(1.5707963f); // 90-deg LR elbow
+                WCnte();
+                WCnte();
+                WCnte();
+
+                // Pipe 2 (A1P): Tube (Kind 8) + Reducer (Kind 7)
+                WCntb("/6\"-CWS-101-A1P-N", 1);
+                WCntb("/6\"-CWS-101-A1P-N/B1", 1);
+                WPrimHeader(8, 2); WF(84.15f); WF(2200.0f); // 6" straight tube
+                WCntb("REDUCER 1 of BRANCH /6\"-CWS-101-A1P-N/B1", 1);
+                WPrimHeader(7, 9); WF(84.15f); WF(57.15f); WF(140.0f); WF(0f); WF(0f); WF(0f); WF(0f); WF(0f); WF(0f);
+                WCnte();
+                WCnte();
+                WCnte();
+
+                WCnte(); // /ZONE
+                WCnte(); // /PIPING
+
+                // Default COLR 1 + END:
+                uint cStart = (uint)ms.Position;
+                WTag("COLR"); W32(cStart + 36u); W32(1); W32(1); W32(1); W32(0x82828200u);
+                uint eStart = (uint)ms.Position;
+                WTag("END:"); W32(eStart + 28u); W32(1); W32(1);
+
+                System.IO.File.WriteAllBytes(path, ms.ToArray());
+            }
         }
 
         private static void Assert(bool cond, string msg)
