@@ -787,6 +787,7 @@ namespace VfrPipeSupport.Revit
         private Button _btnReSequenceTags;
         private Button _btnMto;
         private Button _btnFullUi;
+        private Button _btnAbout;
         private Button _btnCollapse;
         private Button _btnClose;
 
@@ -928,7 +929,7 @@ namespace VfrPipeSupport.Revit
                 Font = new DrawingFont("Segoe UI", 7.8F, FontStyle.Bold)
             };
 
-            _btnPlacePipe = MakeFlatButton("🎯 Place on Pipe", 136, 2, 114, 26,
+            _btnPlacePipe = MakeFlatButton("+ Place on Pipe", 136, 2, 112, 26,
                 DrawingColor.FromArgb(21, 128, 61), DrawingColor.White, true);
             _tips.SetToolTip(_btnPlacePipe, "Continuous Pipe Support Placement (like Revit Place Pipe): click pipe after pipe in 3D; press ESC when done.");
             _btnPlacePipe.Click += (s, e) =>
@@ -939,7 +940,7 @@ namespace VfrPipeSupport.Revit
                     StartContinuousPlaceMode(false);
             };
 
-            _btnPlaceLinked = MakeFlatButton("🔗 Link", 253, 2, 56, 26,
+            _btnPlaceLinked = MakeFlatButton("Link", 251, 2, 48, 26,
                 DrawingColor.FromArgb(180, 83, 9), DrawingColor.White, true);
             _tips.SetToolTip(_btnPlaceLinked, "Continuous placement on pipes inside Linked Revit (.rvt) models (ESC to stop).");
             _btnPlaceLinked.Click += (s, e) =>
@@ -981,7 +982,7 @@ namespace VfrPipeSupport.Revit
             _cmbSubType.SelectedIndexChanged += OnUserParameterEdited;
 
             // Right-side utility buttons (repositioned dynamically on Resize)
-            _btnAutoTagView = MakeFlatButton("🏷 Tag", 745, 2, 54, 26,
+            _btnAutoTagView = MakeFlatButton("Tag", 745, 2, 46, 26,
                 DrawingColor.FromArgb(224, 242, 254), DrawingColor.FromArgb(3, 105, 161), true);
             _tips.SetToolTip(_btnAutoTagView, "1-Click Auto-Tag all Pipe Supports in active Plan / Section / 3D View with non-overlapping boxed leaders");
             _btnAutoTagView.Click += (s, e) =>
@@ -990,7 +991,7 @@ namespace VfrPipeSupport.Revit
                 if (_raiseAction != null) _raiseAction(QuickBarRequestKind.AutoTagViewSupports);
             };
 
-            _btnReSequenceTags = MakeFlatButton("🔢 #Seq", 802, 2, 56, 26,
+            _btnReSequenceTags = MakeFlatButton("#Seq", 794, 2, 48, 26,
                 DrawingColor.FromArgb(224, 242, 254), DrawingColor.FromArgb(3, 105, 161), true);
             _tips.SetToolTip(_btnReSequenceTags, "Auto-extract Area from Pipe Line & sequentially re-number all placed support tags (001, 002, 003...) along flow order");
             _btnReSequenceTags.Click += (s, e) =>
@@ -999,12 +1000,12 @@ namespace VfrPipeSupport.Revit
                 if (_raiseAction != null) _raiseAction(QuickBarRequestKind.AutoSequenceAllSupports);
             };
 
-            _btnTogglePreview = MakeFlatButton("📐 Preview", 860, 2, 72, 26,
+            _btnTogglePreview = MakeFlatButton("Preview", 845, 2, 62, 26,
                 DrawingColor.FromArgb(226, 232, 240), DrawingColor.FromArgb(30, 41, 59), true);
             _tips.SetToolTip(_btnTogglePreview, "Show/Hide compact corner 4-View Standard Drawing with dimensions");
             _btnTogglePreview.Click += (s, e) => ToggleMiniSchematic();
 
-            _btnMto = MakeFlatButton("📋 MTO", 871, 2, 60, 26,
+            _btnMto = MakeFlatButton("MTO", 910, 2, 48, 26,
                 DrawingColor.FromArgb(154, 52, 18), DrawingColor.White, true);
             _tips.SetToolTip(_btnMto, "Open Per-Line Support Material Take-Off (MTO) Report & Excel Export");
             _btnMto.Click += (s, e) =>
@@ -1013,7 +1014,7 @@ namespace VfrPipeSupport.Revit
                 if (_raiseAction != null) _raiseAction(QuickBarRequestKind.OpenMtoReport);
             };
 
-            _btnFullUi = MakeFlatButton("🗖 Studio", 934, 2, 66, 26,
+            _btnFullUi = MakeFlatButton("Studio", 961, 2, 54, 26,
                 DrawingColor.FromArgb(226, 232, 240), DrawingColor.FromArgb(30, 41, 59), false);
             _tips.SetToolTip(_btnFullUi, "Switch to full 4-View Engineering Window (for dual-monitor or full table overrides)");
             _btnFullUi.Click += (s, e) =>
@@ -1022,12 +1023,17 @@ namespace VfrPipeSupport.Revit
                 if (_raiseAction != null) _raiseAction(QuickBarRequestKind.OpenFullStudio);
             };
 
-            _btnCollapse = MakeFlatButton("▲", 1003, 2, 26, 26,
+            _btnAbout = MakeFlatButton("i", 1018, 2, 24, 26,
+                DrawingColor.FromArgb(15, 23, 42), DrawingColor.FromArgb(125, 211, 252), true);
+            _tips.SetToolTip(_btnAbout, "Supported by Vista Faraz Bam Co. | Contact Eshaq Sadeghi (Email & LinkedIn)");
+            _btnAbout.Click += (s, e) => VfrBrandingBar.ShowAboutSponsorDialog(this);
+
+            _btnCollapse = MakeFlatButton("▲", 1045, 2, 24, 26,
                 DrawingColor.FromArgb(226, 232, 240), DrawingColor.FromArgb(51, 65, 85), true);
             _tips.SetToolTip(_btnCollapse, "Collapse / Expand parameter row");
             _btnCollapse.Click += (s, e) => ToggleCollapsedRow();
 
-            _btnClose = MakeFlatButton("✕", 1032, 2, 26, 26,
+            _btnClose = MakeFlatButton("×", 1072, 2, 24, 26,
                 DrawingColor.FromArgb(254, 226, 226), DrawingColor.FromArgb(185, 28, 28), true);
             _tips.SetToolTip(_btnClose, "Close Pipe Support Options Bar");
             _btnClose.Click += (s, e) => Close();
@@ -1036,7 +1042,7 @@ namespace VfrPipeSupport.Revit
             {
                 _lblGrip, _lblModeBadge, _btnPlacePipe, _btnPlaceLinked,
                 lblCat, _cmbCategory, lblStd, _cmbStandard, lblSub, _cmbSubType,
-                _btnAutoTagView, _btnReSequenceTags, _btnTogglePreview, _btnMto, _btnFullUi, _btnCollapse, _btnClose
+                _btnAutoTagView, _btnReSequenceTags, _btnTogglePreview, _btnMto, _btnFullUi, _btnAbout, _btnCollapse, _btnClose
             });
 
             // ================= ROW 2 (Bottom Strip: Live Engineering Parameters, Rotation & Contextual Apply) =================
@@ -1229,7 +1235,8 @@ namespace VfrPipeSupport.Revit
             int r1Right = _row1.Width - 4;
             _btnClose.Left = r1Right - _btnClose.Width;
             _btnCollapse.Left = _btnClose.Left - _btnCollapse.Width - 3;
-            _btnFullUi.Left = _btnCollapse.Left - _btnFullUi.Width - 4;
+            _btnAbout.Left = _btnCollapse.Left - _btnAbout.Width - 3;
+            _btnFullUi.Left = _btnAbout.Left - _btnFullUi.Width - 3;
             _btnMto.Left = _btnFullUi.Left - _btnMto.Width - 3;
             _btnTogglePreview.Left = _btnMto.Left - _btnTogglePreview.Width - 3;
             _btnReSequenceTags.Left = _btnTogglePreview.Left - _btnReSequenceTags.Width - 3;
@@ -1653,11 +1660,11 @@ namespace VfrPipeSupport.Revit
             {
                 _lblModeBadge.Text = _isLinkedPlaceMode ? "CLICK LINK (ESC)" : "CLICK PIPE (ESC)";
                 _lblModeBadge.BackColor = DrawingColor.FromArgb(217, 119, 6);
-                _btnPlacePipe.Text = !_isLinkedPlaceMode ? "⏹ Stop (ESC)" : "🎯 Place on Pipe";
+                _btnPlacePipe.Text = !_isLinkedPlaceMode ? "■ Stop (ESC)" : "+ Place on Pipe";
                 _btnPlacePipe.BackColor = !_isLinkedPlaceMode
                     ? DrawingColor.FromArgb(220, 38, 38)
                     : DrawingColor.FromArgb(21, 128, 61);
-                _btnPlaceLinked.Text = _isLinkedPlaceMode ? "⏹ Stop" : "🔗 Link";
+                _btnPlaceLinked.Text = _isLinkedPlaceMode ? "■ Stop" : "Link";
                 _btnContextAction.Visible = false;
                 _btnExitModify.Visible = false;
             }
@@ -1667,10 +1674,10 @@ namespace VfrPipeSupport.Revit
                     ? string.Format(CultureInfo.InvariantCulture, "MODIFY ({0})", _modifyingIds.Count)
                     : "MODIFY SUPPORT";
                 _lblModeBadge.BackColor = DrawingColor.FromArgb(2, 132, 199);
-                _btnPlacePipe.Text = "🎯 Place New";
+                _btnPlacePipe.Text = "+ Place New";
                 _btnPlacePipe.BackColor = DrawingColor.FromArgb(21, 128, 61);
-                _btnPlaceLinked.Text = "🔗 Link";
-                _btnContextAction.Text = "✔ Apply";
+                _btnPlaceLinked.Text = "Link";
+                _btnContextAction.Text = "Apply";
                 _btnContextAction.BackColor = DrawingColor.FromArgb(2, 132, 199);
                 _btnContextAction.Visible = true;
                 _btnExitModify.Visible = true;
@@ -1679,12 +1686,12 @@ namespace VfrPipeSupport.Revit
             {
                 _lblModeBadge.Text = hasSelectedPipeInPlaceMode ? "PIPE SELECTED" : "PLACE SUPPORT";
                 _lblModeBadge.BackColor = DrawingColor.FromArgb(16, 185, 129);
-                _btnPlacePipe.Text = "🎯 Place on Pipe";
+                _btnPlacePipe.Text = "+ Place on Pipe";
                 _btnPlacePipe.BackColor = DrawingColor.FromArgb(21, 128, 61);
-                _btnPlaceLinked.Text = "🔗 Link";
+                _btnPlaceLinked.Text = "Link";
                 if (hasSelectedPipeInPlaceMode)
                 {
-                    _btnContextAction.Text = "➕ Place";
+                    _btnContextAction.Text = "+ Place";
                     _btnContextAction.BackColor = DrawingColor.FromArgb(21, 128, 61);
                     _btnContextAction.Visible = true;
                 }

@@ -1719,13 +1719,18 @@ namespace PipingIso.Revit
             var pnlHeader = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 64,
+                Height = 68,
                 BackColor = Color.FromArgb(15, 23, 42),
                 Padding = new Padding(20, 10, 20, 10)
             };
+            pnlHeader.Paint += (s, e) =>
+            {
+                using (var p = new Pen(Color.FromArgb(14, 165, 233), 3))
+                    e.Graphics.DrawLine(p, 0, pnlHeader.Height - 2, pnlHeader.Width, pnlHeader.Height - 2);
+            };
             var lblTitle = new Label
             {
-                Text = "⚡ خروجی مجزای لاین‌های لوله‌کشی (Export Lines: SAT, DWG, NWC, IFC & STEP)",
+                Text = "خروجی مجزای لاین‌های لوله‌کشی (Export Lines: SAT, DWG, NWC/NWD, IFC & STEP)",
                 Font = new Font("Segoe UI Semibold", 12F, FontStyle.Bold),
                 ForeColor = Color.White,
                 AutoSize = true,
@@ -1733,7 +1738,7 @@ namespace PipingIso.Revit
             };
             var lblSub = new Label
             {
-                Text = "استخراج سالیدهای دقیق با موتور نیتیو رویت (ACIS 3D SAT & 3D Solid DWG) به همراه IFC، NWC و STEP با رنگ متریال Piping System",
+                Text = "استخراج سالیدهای دقیق با موتور نیتیو رویت (ACIS 3D SAT & 3D Solid DWG) به همراه Navisworks (NWC/NWD)، IFC و STEP با رنگ‌بندی بر اساس کلاس خط",
                 Font = new Font("Segoe UI", 8.5F),
                 ForeColor = Color.FromArgb(148, 163, 184),
                 AutoSize = true,
@@ -1749,27 +1754,26 @@ namespace PipingIso.Revit
                 BackColor = Color.White,
                 Padding = new Padding(16, 8, 16, 8)
             };
-            var lblSearch = new Label { Text = "🔍 جستجو:", AutoSize = true, Location = new Point(16, 12) };
-            _txtSearch = new TextBox { Location = new Point(80, 9), Width = 240 };
+            var lblSearch = new Label { Text = "جستجو:", AutoSize = true, Location = new Point(16, 12), Font = new Font("Segoe UI Semibold", 8.8F, FontStyle.Bold) };
+            _txtSearch = new TextBox { Location = new Point(74, 9), Width = 246 };
             _txtSearch.TextChanged += (s, e) => FilterGrid();
 
-            var btnSelectAll = new Button { Text = "انتخاب همه", Location = new Point(340, 8), Width = 90, Height = 28 };
+            var btnSelectAll = new Button { Text = "انتخاب همه", Location = new Point(332, 8), Width = 92, Height = 28 };
+            VfrBrandingBar.StyleSecondaryButton(btnSelectAll);
             btnSelectAll.Click += (s, e) => SetAllSelection(true);
 
-            var btnDeselectAll = new Button { Text = "عدم انتخاب", Location = new Point(436, 8), Width = 90, Height = 28 };
+            var btnDeselectAll = new Button { Text = "عدم انتخاب", Location = new Point(430, 8), Width = 92, Height = 28 };
+            VfrBrandingBar.StyleSecondaryButton(btnDeselectAll);
             btnDeselectAll.Click += (s, e) => SetAllSelection(false);
 
             var btnLineClassColors = new Button
             {
-                Text = "🎨 تنظیم رنگ کلاس خطوط (Line Class Colors - NWC/NWD)",
-                Location = new Point(540, 7),
-                Width = 345,
-                Height = 30,
-                BackColor = Color.FromArgb(37, 99, 235),
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI Semibold", 8.8F, FontStyle.Bold)
+                Text = "■ تنظیم رنگ کلاس خطوط (Line Class Colors - NWC/NWD)",
+                Location = new Point(534, 7),
+                Width = 352,
+                Height = 30
             };
+            VfrBrandingBar.StyleModernButton(btnLineClassColors, VfrBrandingBar.AccentBlue, Color.White, true);
             btnLineClassColors.Click += (s, e) => OpenLineClassColorsDialog();
 
             pnlSearch.Controls.AddRange(new Control[] { lblSearch, _txtSearch, btnSelectAll, btnDeselectAll, btnLineClassColors });
@@ -1838,7 +1842,7 @@ namespace PipingIso.Revit
             // سطر دوم حالت رنگ‌بندی (کلاس خط / Piping System) و عایق‌ها
             var lblColMode = new Label
             {
-                Text = "🎨 رنگ‌بندی خروجی NWC / NWD:",
+                Text = "رنگ‌بندی خروجی NWC / NWD:",
                 AutoSize = true,
                 Location = new Point(20, 46),
                 Font = new Font("Segoe UI Semibold", 9F, FontStyle.Bold),
@@ -1876,15 +1880,13 @@ namespace PipingIso.Revit
 
             _btnExport = new Button
             {
-                Text = "⚡ استخراج لاین‌ها",
+                Text = "» استخراج لاین‌ها",
                 Location = new Point(705, 110),
                 Width = 190,
                 Height = 44,
-                BackColor = Color.FromArgb(14, 116, 144),
-                ForeColor = Color.White,
-                Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold),
-                FlatStyle = FlatStyle.Flat
+                Font = new Font("Segoe UI Semibold", 10F, FontStyle.Bold)
             };
+            VfrBrandingBar.StyleModernButton(_btnExport, VfrBrandingBar.AccentGreen, Color.White, true);
             _btnExport.Click += (s, e) => ExecuteExport();
 
             pnlBottom.Controls.AddRange(new Control[]
@@ -1895,9 +1897,12 @@ namespace PipingIso.Revit
                 _progressBar, _lblStatus, _btnExport
             });
 
+            var sponsorBar = VfrBrandingBar.CreateSponsorFooterBar();
+
             Controls.Add(_grid);
             Controls.Add(pnlSearch);
             Controls.Add(pnlBottom);
+            Controls.Add(sponsorBar);
             Controls.Add(pnlHeader);
 
             // مسیر پیش‌فرض خروجی (Desktop\Piping_ISO_Exports یا آخرین مسیر ذخیره‌شده)

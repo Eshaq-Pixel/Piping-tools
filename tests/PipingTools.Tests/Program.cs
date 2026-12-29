@@ -445,6 +445,26 @@ namespace PipingTools.Tests
             string xmlText = System.IO.File.ReadAllText(tmpXml);
             Assert(xmlText.Contains("LineClass_A1A") && xmlText.Contains("LineClass_B2C"),
                 "WriteNavisworksAppearanceProfilerXml writes valid Navisworks appearance definitions for each Line Class");
+
+            // 4. Verify Distinct Line Class Colors & Official AVEVA PDMS 12.1 SP4 Review Colour Table (1..50)
+            var realPdmsClasses = new[] { "A1P", "A1O", "B1F", "A1K", "D1K", "A1L", "A1E", "A1T", "A1Z", "D1R" };
+            var distinctMap = new Dictionary<string, VfrPipeSupport.Core.Engine.LineClassRgb>(StringComparer.OrdinalIgnoreCase);
+            VfrPipeSupport.Core.Engine.LineClassColorManager.AssignDistinctColorsForClasses(realPdmsClasses, distinctMap);
+            var uniqueHexes = new HashSet<string>(distinctMap.Values.Select(v => v.ToHex()), StringComparer.OrdinalIgnoreCase);
+            Assert(uniqueHexes.Count == realPdmsClasses.Length,
+                $"AssignDistinctColorsForClasses assigns strictly unique colors to all {realPdmsClasses.Length} classes including A1P/A1O/A1K/A1L/A1E/A1T/A1Z (unique={uniqueHexes.Count})");
+
+            var pdmsRed = VfrPipeSupport.Core.Engine.LineClassColorManager.MapRgbToPdmsReviewColour(new VfrPipeSupport.Core.Engine.LineClassRgb(220, 38, 38));
+            var pdmsBlue = VfrPipeSupport.Core.Engine.LineClassColorManager.MapRgbToPdmsReviewColour(new VfrPipeSupport.Core.Engine.LineClassRgb(37, 99, 235));
+            var pdmsGreen = VfrPipeSupport.Core.Engine.LineClassColorManager.MapRgbToPdmsReviewColour(new VfrPipeSupport.Core.Engine.LineClassRgb(22, 163, 74));
+            Assert(pdmsRed.Number >= 1 && pdmsRed.Number <= 50 && pdmsBlue.Number >= 1 && pdmsBlue.Number <= 50 && pdmsGreen.Number >= 1 && pdmsGreen.Number <= 50,
+                $"MapRgbToPdmsReviewColour maps RGB to official AVEVA PDMS des-colours 1..50 (Red={pdmsRed.Number}/{pdmsRed.Name}, Blue={pdmsBlue.Number}/{pdmsBlue.Name}, Green={pdmsGreen.Number}/{pdmsGreen.Name})");
+            Assert(pdmsRed.Number != pdmsBlue.Number && pdmsBlue.Number != pdmsGreen.Number,
+                "Distinct RGB hues map to distinct AVEVA PDMS Review colour indices");
+            Assert(VfrPipeSupport.Core.Engine.LineClassColorManager.SponsorTextFa.Contains("ویستا فراز بام") &&
+                   VfrPipeSupport.Core.Engine.LineClassColorManager.DeveloperEmail == "sadeghi.isaac@gmail.com" &&
+                   VfrPipeSupport.Core.Engine.LineClassColorManager.DeveloperLinkedIn.Contains("eshaq-sadeghi"),
+                "Suite sponsorship (Vista Faraz Bam Co.) and developer contact metadata verified");
         }
 
         private static void Assert(bool cond, string msg)

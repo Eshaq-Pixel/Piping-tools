@@ -201,18 +201,54 @@ namespace VfrPipeSupport.UI
 
         private void InitializeUi()
         {
-            Text = string.Format("VFR Piping Standard Support Generator (P0206-000000-VFR-DRW-PD-001) — {0}", _host.HostName);
-            Size = new Size(1260, 840);
-            MinimumSize = new Size(1060, 720);
+            Text = string.Format("Piping Tools — Standard Pipe Support Studio (P0206-VFR) | {0}", _host.HostName);
+            Size = new Size(1280, 868);
+            MinimumSize = new Size(1080, 740);
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Segoe UI", 9F);
+            BackColor = VfrBrandingBar.CanvasLight;
+
+            // ================= MODERN EXECUTIVE HEADER BAR =================
+            var appHeader = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 46,
+                BackColor = VfrBrandingBar.SlateDark,
+                Padding = new Padding(14, 0, 14, 0)
+            };
+            appHeader.Paint += (s, e) =>
+            {
+                using (var p = new Pen(VfrBrandingBar.AccentCyan, 3))
+                    e.Graphics.DrawLine(p, 0, appHeader.Height - 2, appHeader.Width, appHeader.Height - 2);
+            };
+            appHeader.Controls.Add(new Label
+            {
+                Text = "■  PIPING TOOLS  |  Standard Pipe Support Generator (119 Standards — P0206-VFR)",
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 10.5F, FontStyle.Bold),
+                AutoSize = true,
+                Location = new Point(14, 12)
+            });
+            appHeader.Controls.Add(new Label
+            {
+                Text = _host.HostName ?? "Standalone",
+                ForeColor = Color.FromArgb(186, 230, 253),
+                BackColor = Color.FromArgb(30, 58, 138),
+                Font = new Font("Segoe UI", 8.2F, FontStyle.Bold),
+                AutoSize = false,
+                Size = new Size(185, 22),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                Location = new Point(appHeader.Width - 200, 11)
+            });
 
             var mainSplit = new SplitContainer
             {
                 Dock = DockStyle.Fill,
                 SplitterDistance = 395,
                 FixedPanel = FixedPanel.Panel1,
-                Padding = new Padding(6)
+                Padding = new Padding(6),
+                BackColor = VfrBrandingBar.CanvasLight
             };
 
             // ================= LEFT PANEL: CATALOG =================
@@ -424,21 +460,19 @@ namespace VfrPipeSupport.UI
 
             _btnFastOrbit = new Button
             {
-                Text = "⚡ Fast 3D",
-                Width = 78,
+                Text = "Fast 3D",
+                Width = 68,
                 Height = 26,
-                BackColor = Color.FromArgb(245, 240, 215),
-                ForeColor = Color.FromArgb(120, 65, 0),
-                FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI", 8.0F, FontStyle.Bold),
                 Visible = _host.SupportsInteractive3DPick
             };
+            VfrBrandingBar.StyleModernButton(_btnFastOrbit, Color.FromArgb(245, 240, 215), Color.FromArgb(120, 65, 0), true);
             _btnFastOrbit.Click += (s, e) =>
             {
                 _fastOrbitActive = !_fastOrbitActive;
                 string fMsg;
                 _host.SetFastOrbitDisplayMode(_fastOrbitActive, out fMsg);
-                _btnFastOrbit.Text = _fastOrbitActive ? "⚡ Full 3D" : "⚡ Fast 3D";
+                _btnFastOrbit.Text = _fastOrbitActive ? "Full 3D" : "Fast 3D";
                 _btnFastOrbit.BackColor = _fastOrbitActive ? Color.FromArgb(215, 245, 225) : Color.FromArgb(245, 240, 215);
                 if (_chkFast3DModel != null && _fastOrbitActive) _chkFast3DModel.Checked = true;
                 SetStatus(fMsg);
@@ -446,41 +480,35 @@ namespace VfrPipeSupport.UI
 
             _btnEditSupportTop = new Button
             {
-                Text = "✏ Edit",
-                Width = 64,
+                Text = "Edit Sup",
+                Width = 68,
                 Height = 26,
-                BackColor = Color.FromArgb(109, 40, 217),
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI", 8.0F, FontStyle.Bold),
                 Visible = (_host is ISupportEditHost)
             };
+            VfrBrandingBar.StyleModernButton(_btnEditSupportTop, VfrBrandingBar.AccentPurple, Color.White, true);
             _btnEditSupportTop.Click += OnEditExistingSupportClick;
 
             _btnSafeDeleteSuppAtta = new Button
             {
-                Text = "🗑 Del ATTA/Sup",
+                Text = "× Del ATTA/Sup",
                 Width = 104,
                 Height = 26,
-                BackColor = Color.FromArgb(185, 28, 28),
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI", 7.8F, FontStyle.Bold),
                 Visible = (_host is ISupportEditHost)
             };
+            VfrBrandingBar.StyleModernButton(_btnSafeDeleteSuppAtta, VfrBrandingBar.AccentRed, Color.White, true);
             _btnSafeDeleteSuppAtta.Click += OnSafeDeleteSupportOrAttaClick;
 
             _btnToggle3DTags = new Button
             {
-                Text = "🏷 3D Tags",
-                Width = 78,
+                Text = "3D Tags",
+                Width = 68,
                 Height = 26,
-                BackColor = Color.FromArgb(224, 242, 254),
-                ForeColor = Color.FromArgb(3, 105, 161),
-                FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI", 7.8F, FontStyle.Bold),
                 Visible = (_host is ISupportEditHost)
             };
+            VfrBrandingBar.StyleModernButton(_btnToggle3DTags, Color.FromArgb(224, 242, 254), Color.FromArgb(3, 105, 161), true);
             _btnToggle3DTags.Click += OnToggle3DSupportTagsClick;
 
             placeBar.Controls.Add(_btnPick3DPoint);
@@ -611,15 +639,13 @@ namespace VfrPipeSupport.UI
 
             _btnNextFreeSerial = new Button
             {
-                Text = "🔢 Next Free #",
-                Width = 94,
+                Text = "# Next Free",
+                Width = 88,
                 Height = 24,
-                BackColor = Color.FromArgb(224, 242, 254),
-                ForeColor = Color.FromArgb(3, 105, 161),
-                FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI", 7.8F, FontStyle.Bold),
                 Margin = new Padding(2, 1, 4, 0)
             };
+            VfrBrandingBar.StyleModernButton(_btnNextFreeSerial, Color.FromArgb(224, 242, 254), Color.FromArgb(3, 105, 161), true);
             _btnNextFreeSerial.Click += (s, e) => SyncNextAvailableSerialForArea(true);
 
             pGrid.Controls.Add(new Label { Text = "Target ZONE:", Anchor = AnchorStyles.Left, AutoSize = true }, 0, 0);
@@ -799,18 +825,18 @@ namespace VfrPipeSupport.UI
                 Text = _host.IsConnected ? "Create Support in Model" : "Generate & Copy Macro",
                 Width = 185,
                 Height = 34,
-                BackColor = Color.FromArgb(22, 130, 62),
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI", 9.5F, FontStyle.Bold)
             };
+            VfrBrandingBar.StyleModernButton(btnCreate, VfrBrandingBar.AccentGreen, Color.White, true);
             btnCreate.Click += OnCreateSupportClick;
             _btnCreateMain = btnCreate;
 
-            var btnExport = new Button { Text = "Export .mac File", Width = 125, Height = 34 };
+            var btnExport = new Button { Text = "Export .mac File", Width = 122, Height = 34 };
+            VfrBrandingBar.StyleSecondaryButton(btnExport);
             btnExport.Click += OnExportMacroClick;
 
-            var btnCopy = new Button { Text = "Copy Script", Width = 100, Height = 34 };
+            var btnCopy = new Button { Text = "Copy Script", Width = 96, Height = 34 };
+            VfrBrandingBar.StyleSecondaryButton(btnCopy);
             btnCopy.Click += (s, e) =>
             {
                 if (!string.IsNullOrEmpty(_txtScriptPreview.Text))
@@ -820,32 +846,29 @@ namespace VfrPipeSupport.UI
                 }
             };
 
-            var btnConfig = new Button { Text = "Catalog Settings (SPREF)", Width = 158, Height = 34 };
+            var btnConfig = new Button { Text = "Catalog (SPREF)", Width = 124, Height = 34 };
+            VfrBrandingBar.StyleSecondaryButton(btnConfig);
             btnConfig.Click += OnOpenConfigClick;
 
             var btnMto = new Button
             {
-                Text = "MTO Report (Per Line)",
-                Width = 155,
+                Text = "MTO Report (Line)",
+                Width = 142,
                 Height = 34,
-                BackColor = Color.FromArgb(145, 70, 15),
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold)
+                Font = new Font("Segoe UI", 8.8F, FontStyle.Bold)
             };
+            VfrBrandingBar.StyleModernButton(btnMto, VfrBrandingBar.AccentAmber, Color.White, true);
             btnMto.Click += OnOpenMtoClick;
 
             _btnEditSupportBottom = new Button
             {
-                Text = "✏ Edit Support (CE / 3D)",
-                Width = 162,
+                Text = "Edit Support (CE / 3D)",
+                Width = 152,
                 Height = 34,
-                BackColor = Color.FromArgb(109, 40, 217),
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI", 8.8F, FontStyle.Bold),
                 Visible = (_host is ISupportEditHost)
             };
+            VfrBrandingBar.StyleModernButton(_btnEditSupportBottom, VfrBrandingBar.AccentPurple, Color.White, true);
             _btnEditSupportBottom.Click += OnEditExistingSupportClick;
 
             _btnExitEditMode = new Button
@@ -853,25 +876,21 @@ namespace VfrPipeSupport.UI
                 Text = "+ New Support",
                 Width = 112,
                 Height = 34,
-                BackColor = Color.FromArgb(22, 130, 62),
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
                 Font = new Font("Segoe UI", 8.8F, FontStyle.Bold),
                 Visible = false
             };
+            VfrBrandingBar.StyleModernButton(_btnExitEditMode, VfrBrandingBar.AccentGreen, Color.White, true);
             _btnExitEditMode.Click += (s, e) => ExitEditMode();
 
             var btnNwdColors = new Button
             {
-                Text = "🎨 NWD Line Class Colors",
-                Width = 166,
+                Text = "■ NWD Line Colors",
+                Width = 146,
                 Height = 34,
-                BackColor = Color.FromArgb(3, 105, 161),
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 8.6F, FontStyle.Bold),
+                Font = new Font("Segoe UI", 8.8F, FontStyle.Bold),
                 Visible = (_host is INwdLineClassHost)
             };
+            VfrBrandingBar.StyleModernButton(btnNwdColors, VfrBrandingBar.AccentBlue, Color.White, true);
             btnNwdColors.Click += OnOpenNwdLineClassColorsClick;
 
             actionBar.Controls.Add(btnCreate);
@@ -894,14 +913,20 @@ namespace VfrPipeSupport.UI
             {
                 Dock = DockStyle.Bottom,
                 Height = 24,
-                BorderStyle = BorderStyle.Fixed3D,
+                BackColor = Color.FromArgb(241, 245, 249),
+                ForeColor = Color.FromArgb(51, 65, 85),
+                BorderStyle = BorderStyle.FixedSingle,
                 TextAlign = ContentAlignment.MiddleLeft,
-                Padding = new Padding(6, 0, 0, 0),
+                Padding = new Padding(8, 0, 0, 0),
                 Text = "Ready — Loaded 119 pipe support standards from P0206-000000-VFR-DRW-PD-001 (Pages 1-143)."
             };
 
+            var sponsorBar = VfrBrandingBar.CreateSponsorFooterBar();
+
             Controls.Add(mainSplit);
             Controls.Add(_lblFooterStatus);
+            Controls.Add(sponsorBar);
+            Controls.Add(appHeader);
         }
 
         private NumericUpDown MakeMiniNum(decimal min, decimal max, int decimals, decimal val, int width)
@@ -1873,7 +1898,7 @@ namespace VfrPipeSupport.UI
             editHost.Set3DSupportTagsVisible(_3dTagsVisible, _cmbZone != null ? _cmbZone.Text.Trim() : "", out msg);
             if (_btnToggle3DTags != null)
             {
-                _btnToggle3DTags.Text = _3dTagsVisible ? "🏷 Hide Tags" : "🏷 3D Tags";
+                _btnToggle3DTags.Text = _3dTagsVisible ? "Hide Tags" : "3D Tags";
                 _btnToggle3DTags.BackColor = _3dTagsVisible ? Color.FromArgb(22, 163, 74) : Color.FromArgb(224, 242, 254);
                 _btnToggle3DTags.ForeColor = _3dTagsVisible ? Color.White : Color.FromArgb(3, 105, 161);
             }

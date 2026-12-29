@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Windows.Forms;
 
@@ -14,11 +15,12 @@ namespace VfrEngineeringSuite.Setup
         public SetupForm()
         {
             Text = "Piping Tools Suite — Unified Setup Installer (Autodesk Revit 2024–2027 & AVEVA PDMS / E3D)";
-            Size = new Size(760, 650);
+            Size = new Size(760, 692);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Segoe UI", 9.5f);
+            BackColor = Color.FromArgb(248, 250, 252);
 
             BuildUi();
             AutoDetectAndPopulate();
@@ -150,10 +152,77 @@ namespace VfrEngineeringSuite.Setup
             };
             _btnUninstall.Click += (s, e) => RunUninstall();
 
-            Button btnClose = new Button { Text = "Close", Left = 628, Top = y, Width = 100, Height = 38 };
+            Button btnClose = new Button
+            {
+                Text = "Close",
+                Left = 628,
+                Top = y,
+                Width = 100,
+                Height = 38,
+                BackColor = Color.FromArgb(30, 41, 59),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
+            };
+            btnClose.FlatAppearance.BorderSize = 0;
             btnClose.Click += (s, e) => Close();
 
+            _btnInstall.FlatAppearance.BorderSize = 0;
+            _btnUninstall.FlatAppearance.BorderSize = 0;
+
             Controls.AddRange(new Control[] { _btnInstall, _btnUninstall, btnClose });
+
+            // Modern Sponsorship & Developer Contact Footer Strip
+            var sponsorBar = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 36,
+                BackColor = Color.FromArgb(15, 23, 42),
+                Padding = new Padding(14, 0, 14, 0)
+            };
+            sponsorBar.Paint += (s, e) =>
+            {
+                using (var p = new Pen(Color.FromArgb(14, 165, 233), 2))
+                    e.Graphics.DrawLine(p, 0, 0, sponsorBar.Width, 0);
+            };
+            sponsorBar.Controls.Add(new Label
+            {
+                Text = "حمایت‌شده توسط شرکت ویستا فراز بام  |  Supported by Vista Faraz Bam Co.",
+                ForeColor = Color.FromArgb(226, 232, 240),
+                Font = new Font("Segoe UI", 8.3f, FontStyle.Bold),
+                AutoSize = true,
+                Left = 14,
+                Top = 10
+            });
+            var lnkEmail = new LinkLabel
+            {
+                Text = "sadeghi.isaac@gmail.com",
+                AutoSize = true,
+                Left = 450,
+                Top = 10,
+                LinkColor = Color.FromArgb(125, 211, 252),
+                ActiveLinkColor = Color.White,
+                VisitedLinkColor = Color.FromArgb(125, 211, 252),
+                LinkBehavior = LinkBehavior.HoverUnderline,
+                Font = new Font("Segoe UI", 8.3f)
+            };
+            lnkEmail.LinkClicked += (s, e) => { try { Process.Start(new ProcessStartInfo("mailto:sadeghi.isaac@gmail.com") { UseShellExecute = true }); } catch { } };
+            var lnkLi = new LinkLabel
+            {
+                Text = "LinkedIn: eshaq-sadeghi",
+                AutoSize = true,
+                Left = 602,
+                Top = 10,
+                LinkColor = Color.FromArgb(56, 189, 248),
+                ActiveLinkColor = Color.White,
+                VisitedLinkColor = Color.FromArgb(56, 189, 248),
+                LinkBehavior = LinkBehavior.HoverUnderline,
+                Font = new Font("Segoe UI", 8.3f, FontStyle.Bold)
+            };
+            lnkLi.LinkClicked += (s, e) => { try { Process.Start(new ProcessStartInfo("https://www.linkedin.com/in/eshaq-sadeghi/") { UseShellExecute = true }); } catch { } };
+            sponsorBar.Controls.Add(lnkEmail);
+            sponsorBar.Controls.Add(lnkLi);
+            Controls.Add(sponsorBar);
         }
 
         private void AutoDetectAndPopulate()

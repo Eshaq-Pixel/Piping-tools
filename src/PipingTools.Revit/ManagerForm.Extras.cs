@@ -1036,6 +1036,33 @@ namespace PipingIso.Revit
             walletBox.Controls.Add(rowPanel);
             walletBox.Controls.Add(lblNet);
 
+            // --- بنر رسمی حمایت شرکت ویستا فراز بام (Vista Faraz Bam Co.) ---
+            var sponsorBox = new Panel
+            {
+                Height = 70,
+                Width = 860,
+                BackColor = Color.FromArgb(240, 249, 255),
+                BorderStyle = BorderStyle.FixedSingle,
+                Padding = new Padding(16, 10, 16, 10),
+                Margin = new Padding(0, 0, 0, 14)
+            };
+            sponsorBox.Controls.Add(new Label
+            {
+                Text = "■ حمایت‌شده توسط شرکت ویستا فراز بام  |  Supported by Vista Faraz Bam Co.",
+                Font = new Font("Segoe UI Semibold", 10.5F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(3, 105, 161),
+                Dock = DockStyle.Top,
+                Height = 26
+            });
+            sponsorBox.Controls.Add(new Label
+            {
+                Text = "با تشکر از حمایت مهندسی و اجرایی شرکت ویستا فراز بام در توسعه ابزارهای بومی پایپینگ (PDMS / E3D / Revit)",
+                Font = new Font("Tahoma", 9F, FontStyle.Regular),
+                ForeColor = Color.FromArgb(51, 65, 85),
+                Dock = DockStyle.Top,
+                Height = 22
+            });
+
             // --- بخش گزارش باگ، پیشنهادات و ارتباط با توسعه‌دهنده (Email & LinkedIn) ---
             var contactBox = new Panel
             {
@@ -1129,6 +1156,7 @@ namespace PipingIso.Revit
             };
 
             stack.Controls.Add(lblHeader);
+            stack.Controls.Add(sponsorBox);
             stack.Controls.Add(lblFa);
             stack.Controls.Add(lblEn);
             stack.Controls.Add(walletBox);

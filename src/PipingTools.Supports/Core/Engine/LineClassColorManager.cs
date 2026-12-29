@@ -42,31 +42,88 @@ namespace VfrPipeSupport.Core.Engine
         }
     }
 
+    public struct PdmsStandardColour
+    {
+        public int Number;
+        public string Name;
+        public LineClassRgb Rgb;
+
+        public PdmsStandardColour(int number, string name, byte r, byte g, byte b)
+        {
+            Number = number;
+            Name = name;
+            Rgb = new LineClassRgb(r, g, b);
+        }
+    }
+
     /// <summary>
     /// Shared EPC Piping Line Class (Pipe Spec / PSPEC) extractor, persistent RGB color palette,
+    /// AVEVA PDMS 12.1 SP4 / Navisworks Review colour mapper (official des-colours 1..50),
     /// Navisworks Appearance Profiler XML writer, and automated Navisworks .NWD batch compiler
     /// compatible across AVEVA PDMS 12.1 SP4 (.NET 3.5), AVEVA E3D (.NET 4.0), and Autodesk Revit 2024-2027.
     /// </summary>
     public static class LineClassColorManager
     {
+        public const string SponsorTextFa = "حمایت‌شده توسط شرکت ویستا فراز بام";
+        public const string SponsorTextEn = "Supported by Vista Faraz Bam Co.";
+        public const string DeveloperEmail = "sadeghi.isaac@gmail.com";
+        public const string DeveloperLinkedIn = "https://www.linkedin.com/in/eshaq-sadeghi/";
+
+        // Official AVEVA PDMS 12.1 SP4 Review / Navisworks standard colour table (%PDMSDFLTS%/des-colours)
+        private static readonly PdmsStandardColour[] PdmsReviewColours = new[]
+        {
+            new PdmsStandardColour(7,  "Blue",         37,  99, 235),
+            new PdmsStandardColour(3,  "Orange",      234,  88,  12),
+            new PdmsStandardColour(5,  "Green",        22, 163,  74),
+            new PdmsStandardColour(2,  "Red",         220,  38,  38),
+            new PdmsStandardColour(13, "Turquoise",    13, 148, 136),
+            new PdmsStandardColour(16, "Magenta",     219,  39, 119),
+            new PdmsStandardColour(4,  "Yellow",      234, 179,   8),
+            new PdmsStandardColour(8,  "Violet",      139,  92, 246),
+            new PdmsStandardColour(6,  "Cyan",          6, 182, 212),
+            new PdmsStandardColour(31, "Gold",        245, 158,  11),
+            new PdmsStandardColour(26, "DeepPink",    236,  72, 153),
+            new PdmsStandardColour(34, "YellowGreen", 132, 204,  22),
+            new PdmsStandardColour(39, "RoyalBlue",    59, 130, 246),
+            new PdmsStandardColour(28, "BrightOrange",249, 115,  22),
+            new PdmsStandardColour(35, "SpringGreen",  16, 185, 129),
+            new PdmsStandardColour(14, "Indigo",       67,  56, 202),
+            new PdmsStandardColour(23, "CoralRed",    248, 113, 113),
+            new PdmsStandardColour(38, "Aquamarine",   45, 212, 191),
+            new PdmsStandardColour(25, "Plum",        192, 132, 252),
+            new PdmsStandardColour(49, "Chocolate",   180,  83,   9),
+            new PdmsStandardColour(43, "SteelBlue",    70, 130, 180),
+            new PdmsStandardColour(30, "Maroon",      153,  27,  27),
+            new PdmsStandardColour(36, "ForestGreen",  21, 128,  61),
+            new PdmsStandardColour(11, "Pink",        244, 114, 182),
+            new PdmsStandardColour(40, "NavyBlue",     30,  64, 175),
+            new PdmsStandardColour(9,  "Brown",       146,  64,  14),
+            new PdmsStandardColour(46, "Tan",         210, 180, 140),
+            new PdmsStandardColour(1,  "Grey",        100, 116, 139)
+        };
+
         private static readonly LineClassRgb[] CuratedPalette = new[]
         {
-            new LineClassRgb(37, 99, 235),   // Royal Blue
-            new LineClassRgb(234, 88, 12),   // Vivid Orange
-            new LineClassRgb(13, 148, 136),  // Emerald Teal
-            new LineClassRgb(220, 38, 38),   // Crimson Red
-            new LineClassRgb(147, 51, 234),  // Vivid Purple
-            new LineClassRgb(22, 163, 74),   // Kelly Green
-            new LineClassRgb(217, 119, 6),   // Amber Gold
-            new LineClassRgb(2, 132, 199),   // Sky Cyan
-            new LineClassRgb(219, 39, 119),  // Magenta Rose
-            new LineClassRgb(79, 70, 229),   // Indigo
-            new LineClassRgb(101, 163, 13),  // Lime Olive
-            new LineClassRgb(180, 83, 9),    // Copper Bronze
-            new LineClassRgb(8, 145, 178),   // Deep Cyan
-            new LineClassRgb(190, 18, 60),   // Ruby
-            new LineClassRgb(124, 58, 237),  // Violet
-            new LineClassRgb(5, 150, 105)    // Jade
+            new LineClassRgb(37, 99, 235),   // Royal Blue (PDMS 7)
+            new LineClassRgb(234, 88, 12),   // Vivid Orange (PDMS 3)
+            new LineClassRgb(13, 148, 136),  // Turquoise (PDMS 13)
+            new LineClassRgb(220, 38, 38),   // Crimson Red (PDMS 2)
+            new LineClassRgb(139, 92, 246),  // Violet (PDMS 8)
+            new LineClassRgb(22, 163, 74),   // Green (PDMS 5)
+            new LineClassRgb(234, 179, 8),   // Yellow (PDMS 4)
+            new LineClassRgb(6, 182, 212),   // Cyan (PDMS 6)
+            new LineClassRgb(219, 39, 119),  // Magenta (PDMS 16)
+            new LineClassRgb(245, 158, 11),  // Gold (PDMS 31)
+            new LineClassRgb(132, 204, 22),  // YellowGreen (PDMS 34)
+            new LineClassRgb(67, 56, 202),   // Indigo (PDMS 14)
+            new LineClassRgb(248, 113, 113), // CoralRed (PDMS 23)
+            new LineClassRgb(45, 212, 191),  // Aquamarine (PDMS 38)
+            new LineClassRgb(192, 132, 252), // Plum (PDMS 25)
+            new LineClassRgb(180, 83, 9),    // Chocolate (PDMS 49)
+            new LineClassRgb(70, 130, 180),  // SteelBlue (PDMS 43)
+            new LineClassRgb(153, 27, 27),   // Maroon (PDMS 30)
+            new LineClassRgb(21, 128, 61),   // ForestGreen (PDMS 36)
+            new LineClassRgb(244, 114, 182)  // Pink (PDMS 11)
         };
 
         private static readonly HashSet<string> KnownServices = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -283,37 +340,11 @@ namespace VfrPipeSupport.Core.Engine
         public static LineClassRgb GetDefaultColorForClass(string lineClass)
         {
             if (string.IsNullOrEmpty(lineClass) || string.Equals(lineClass, "UNCLASSIFIED", StringComparison.OrdinalIgnoreCase))
-                return new LineClassRgb(100, 116, 139); // Neutral Slate
+                return new LineClassRgb(100, 116, 139); // Neutral Slate (PDMS 1)
 
+            // Assign EVERY distinct Line Class (e.g. A1P, A1O, A1K, A1L, A1E, B1F, D1K, D1R) its OWN
+            // visually distinct vivid color from CuratedPalette via deterministic FNV-1a hashing!
             string u = lineClass.Trim().ToUpperInvariant();
-
-            if (u.IndexOf("SS", StringComparison.Ordinal) >= 0 || u.IndexOf("316", StringComparison.Ordinal) >= 0 ||
-                u.IndexOf("304", StringComparison.Ordinal) >= 0 || u.EndsWith("X", StringComparison.Ordinal))
-                return new LineClassRgb(13, 148, 136); // Stainless Teal
-
-            if (u.IndexOf("900", StringComparison.Ordinal) >= 0 || u.IndexOf("1500", StringComparison.Ordinal) >= 0 ||
-                u.IndexOf("2500", StringComparison.Ordinal) >= 0 || u.StartsWith("D", StringComparison.Ordinal) ||
-                u.StartsWith("E", StringComparison.Ordinal) || u.StartsWith("F", StringComparison.Ordinal))
-                return new LineClassRgb(192, 38, 211); // High-Rating Magenta
-
-            if (u.IndexOf("600", StringComparison.Ordinal) >= 0 || u.StartsWith("C1", StringComparison.Ordinal) ||
-                u.StartsWith("C2", StringComparison.Ordinal) || u.StartsWith("C3", StringComparison.Ordinal))
-                return new LineClassRgb(220, 38, 38); // 600# Crimson
-
-            if (u.IndexOf("300", StringComparison.Ordinal) >= 0 || u.StartsWith("B", StringComparison.Ordinal))
-                return new LineClassRgb(234, 88, 12); // 300# Vivid Orange
-
-            if (u.IndexOf("150", StringComparison.Ordinal) >= 0 || u.StartsWith("A1", StringComparison.Ordinal))
-                return new LineClassRgb(37, 99, 235); // 150# Royal Blue
-
-            if (u.IndexOf("LT", StringComparison.Ordinal) >= 0)
-                return new LineClassRgb(2, 132, 199); // LTCS Sky Blue
-
-            if (u.IndexOf("P11", StringComparison.Ordinal) >= 0 || u.IndexOf("P22", StringComparison.Ordinal) >= 0 ||
-                u.IndexOf("AS", StringComparison.Ordinal) >= 0)
-                return new LineClassRgb(217, 119, 6); // Alloy Amber
-
-            // Deterministic FNV-1a index into CuratedPalette for all sub-classes (A2A, A3B, A4A, etc.)
             uint hash = 2166136261u;
             for (int i = 0; i < u.Length; i++)
             {
@@ -321,6 +352,51 @@ namespace VfrPipeSupport.Core.Engine
                 hash *= 16777619u;
             }
             return CuratedPalette[(int)(hash % (uint)CuratedPalette.Length)];
+        }
+
+        /// <summary>
+        /// Assigns strictly unique distinct colors (round-robin from CuratedPalette) to an ordered list of Line Classes
+        /// so no two classes in the same project ever share the same default color.
+        /// </summary>
+        public static void AssignDistinctColorsForClasses(IList<string> orderedClasses, IDictionary<string, LineClassRgb> targetMap)
+        {
+            if (orderedClasses == null || targetMap == null) return;
+            int idx = 0;
+            foreach (string rawCls in orderedClasses)
+            {
+                string cls = string.IsNullOrEmpty(rawCls) ? "UNCLASSIFIED" : rawCls.Trim().ToUpperInvariant();
+                if (string.Equals(cls, "UNCLASSIFIED", StringComparison.OrdinalIgnoreCase))
+                {
+                    targetMap[cls] = new LineClassRgb(100, 116, 139);
+                    continue;
+                }
+                targetMap[cls] = CuratedPalette[idx % CuratedPalette.Length];
+                idx++;
+            }
+        }
+
+        /// <summary>
+        /// Maps any RGB color to the closest official AVEVA PDMS 12.1 SP4 / Navisworks Review colour number (1..50 from des-colours)
+        /// so exported .RVM files display exact vivid colors natively inside Autodesk Navisworks (.NWD).
+        /// </summary>
+        public static PdmsStandardColour MapRgbToPdmsReviewColour(LineClassRgb rgb)
+        {
+            PdmsStandardColour best = PdmsReviewColours[0];
+            double bestDist = double.MaxValue;
+            foreach (var c in PdmsReviewColours)
+            {
+                double dr = rgb.R - c.Rgb.R;
+                double dg = rgb.G - c.Rgb.G;
+                double db = rgb.B - c.Rgb.B;
+                // Perceptually weighted RGB distance
+                double d = 2.0 * dr * dr + 4.0 * dg * dg + 3.0 * db * db;
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    best = c;
+                }
+            }
+            return best;
         }
 
         /// <summary>

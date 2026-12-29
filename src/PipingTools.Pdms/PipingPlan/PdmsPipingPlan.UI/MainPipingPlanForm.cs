@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
@@ -161,9 +162,67 @@ namespace PdmsPipingPlan.UI
             };
             split.Panel2.Controls.Add(_canvas);
 
+            // Bottom Sponsor & Contact Bar
+            var sponsorBar = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 30,
+                BackColor = Color.FromArgb(15, 23, 42),
+                Padding = new Padding(12, 0, 12, 0)
+            };
+            sponsorBar.Paint += (s, e) =>
+            {
+                using (var p = new Pen(Color.FromArgb(14, 165, 233), 2))
+                    e.Graphics.DrawLine(p, 0, 0, sponsorBar.Width, 0);
+            };
+            sponsorBar.Controls.Add(new Label
+            {
+                Text = "■ حمایت‌شده توسط شرکت ویستا فراز بام  |  Supported by Vista Faraz Bam Co.",
+                ForeColor = Color.FromArgb(226, 232, 240),
+                Font = new Font("Segoe UI", 8.2f, FontStyle.Bold),
+                AutoSize = true,
+                Dock = DockStyle.Left,
+                Padding = new Padding(0, 7, 0, 0)
+            });
+            var contactFlow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Right,
+                AutoSize = true,
+                WrapContents = false,
+                BackColor = Color.Transparent,
+                Padding = new Padding(0, 7, 0, 0)
+            };
+            var lnkPlanEmail = new LinkLabel
+            {
+                Text = "Email: sadeghi.isaac@gmail.com",
+                AutoSize = true,
+                LinkColor = Color.FromArgb(125, 211, 252),
+                ActiveLinkColor = Color.White,
+                VisitedLinkColor = Color.FromArgb(125, 211, 252),
+                LinkBehavior = LinkBehavior.HoverUnderline,
+                Font = new Font("Segoe UI", 8.2f),
+                Margin = new Padding(0, 0, 10, 0)
+            };
+            lnkPlanEmail.LinkClicked += (s, e) => { try { Process.Start(new ProcessStartInfo("mailto:sadeghi.isaac@gmail.com") { UseShellExecute = true }); } catch { } };
+            var lnkPlanLi = new LinkLabel
+            {
+                Text = "LinkedIn: eshaq-sadeghi",
+                AutoSize = true,
+                LinkColor = Color.FromArgb(56, 189, 248),
+                ActiveLinkColor = Color.White,
+                VisitedLinkColor = Color.FromArgb(56, 189, 248),
+                LinkBehavior = LinkBehavior.HoverUnderline,
+                Font = new Font("Segoe UI", 8.2f, FontStyle.Bold)
+            };
+            lnkPlanLi.LinkClicked += (s, e) => { try { Process.Start(new ProcessStartInfo("https://www.linkedin.com/in/eshaq-sadeghi/") { UseShellExecute = true }); } catch { } };
+            contactFlow.Controls.Add(lnkPlanEmail);
+            contactFlow.Controls.Add(lnkPlanLi);
+            sponsorBar.Controls.Add(contactFlow);
+
             Controls.Add(split);
             Controls.Add(topBar);
             Controls.Add(botBar);
+            Controls.Add(sponsorBar);
         }
 
         private TabPage BuildScopeTab()

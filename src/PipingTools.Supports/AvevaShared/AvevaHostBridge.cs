@@ -1258,19 +1258,23 @@ namespace VfrPipeSupport.Aveva
         private void AppendAvevaColorRulesScript(
             StringBuilder sb,
             IList<ScannedPipeLineClassItem> pipes,
-            IDictionary<string, LineClassRgb> classColors)
+            IDictionary<string, LineClassRgb> classColors,
+            bool forRvmExport)
         {
-            var classToSlot = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var classToPdmsCol = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             var classToRawPspecs = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            var usedColNumbers = new HashSet<int>();
 
-            int nextSlot = 101;
             foreach (var p in pipes)
             {
                 string cls = string.IsNullOrEmpty(p.LineClass) ? "UNCLASSIFIED" : p.LineClass;
-                if (!classToSlot.ContainsKey(cls))
+                if (!classToPdmsCol.ContainsKey(cls))
                 {
-                    classToSlot[cls] = nextSlot;
-                    if (nextSlot < 248) nextSlot++;
+                    LineClassRgb rgb = LineClassColorManager.ResolveColor(cls, classColors);
+                    PdmsStandardColour stdCol = LineClassColorManager.MapRgbToPdmsReviewColour(rgb);
+                    int colNum = stdCol.Number;
+                    classToPdmsCol[cls] = colNum;
+                    usedColNumbers.Add(colNum);
                 }
                 if (!string.IsNullOrEmpty(p.RawPspec) && p.RawPspec.StartsWith("/"))
                 {
@@ -1285,54 +1289,76 @@ namespace VfrPipeSupport.Aveva
                 }
             }
 
-            sb.AppendLine("REPR AUTOCOLOUR ON");
+            if (forRvmExport)
+            {
+                // Official AVEVA PDMS 12.1 SP4 Review Export AutoColour commands (from PDMSUI\intf\review\mexpmain)
+                sb.AppendLine("export autocolour on");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendLine("export autocolour reset");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+
+                foreach (var kv in classToPdmsCol)
+                {
+                    List<string> pspecs;
+                    if (classToRawPspecs.TryGetValue(kv.Key, out pspecs))
+                    {
+                        foreach (string ps in pspecs)
+                        {
+                            sb.AppendFormat(CultureInfo.InvariantCulture,
+                                "export autocolour ALL PIPE WITH (PSPEC EQ {0}) colour {1}\r\n", ps, kv.Value);
+                            sb.AppendLine("HANDLE ANY");
+                            sb.AppendLine("ENDHANDLE");
+                            sb.AppendFormat(CultureInfo.InvariantCulture,
+                                "export autocolour ALL BRAN WITH (PSPEC EQ {0}) colour {1}\r\n", ps, kv.Value);
+                            sb.AppendLine("HANDLE ANY");
+                            sb.AppendLine("ENDHANDLE");
+                        }
+                    }
+                }
+                return;
+            }
+
+            // Live 3D View AutoColour + Enhance in PDMS Design
+            sb.AppendLine("AUTOCOLOUR ON");
             sb.AppendLine("HANDLE ANY");
             sb.AppendLine("ENDHANDLE");
             sb.AppendLine("AUTOCOLOUR RESET");
             sb.AppendLine("HANDLE ANY");
             sb.AppendLine("ENDHANDLE");
 
-            // 1. Define exact RGB percentage mix on PDMS user colour slots 101..248
-            foreach (var kv in classToSlot)
+            foreach (var kv in classToPdmsCol)
             {
-                LineClassRgb rgb = LineClassColorManager.ResolveColor(kv.Key, classColors);
-                int rPct = (int)Math.Round(rgb.R * 100.0 / 255.0);
-                int gPct = (int)Math.Round(rgb.G * 100.0 / 255.0);
-                int bPct = (int)Math.Round(rgb.B * 100.0 / 255.0);
-                sb.AppendFormat(CultureInfo.InvariantCulture,
-                    "COLOUR {0} MIX RED {1} GREEN {2} BLUE {3}\r\n", kv.Value, rPct, gPct, bPct);
-                sb.AppendLine("HANDLE ANY");
-                sb.AppendLine("ENDHANDLE");
-
                 List<string> pspecs;
                 if (classToRawPspecs.TryGetValue(kv.Key, out pspecs))
                 {
                     foreach (string ps in pspecs)
                     {
-                        sb.AppendFormat("AUTOCOLOUR ALL PIPE WITH (PSPEC EQ {0}) COLOUR {1}\r\n", ps, kv.Value);
+                        sb.AppendFormat(CultureInfo.InvariantCulture,
+                            "AUTOCOLOUR ALL PIPE WITH (PSPEC EQ {0}) COLOUR {1} TRANSLUCENCY 0 EDGES OFF\r\n", ps, kv.Value);
                         sb.AppendLine("HANDLE ANY");
                         sb.AppendLine("ENDHANDLE");
-                        sb.AppendFormat("AUTOCOLOUR ALL BRAN WITH (PSPEC EQ {0}) COLOUR {1}\r\n", ps, kv.Value);
+                        sb.AppendFormat(CultureInfo.InvariantCulture,
+                            "AUTOCOLOUR ALL BRAN WITH (PSPEC EQ {0}) COLOUR {1} TRANSLUCENCY 0 EDGES OFF\r\n", ps, kv.Value);
                         sb.AppendLine("HANDLE ANY");
                         sb.AppendLine("ENDHANDLE");
                     }
                 }
             }
 
-            // 2. Also apply direct ENHANCE COLOUR on each scanned pipe so pipes whose class was parsed from Line Number
-            // (even without PSPEC assigned yet) immediately display & export with their Line Class color!
             foreach (var p in pipes)
             {
                 string nav = !string.IsNullOrEmpty(p.PipeRef) && p.PipeRef != "=0/0" ? p.PipeRef : p.PipeName;
                 if (string.IsNullOrEmpty(nav)) continue;
-                int slot;
-                if (!classToSlot.TryGetValue(p.LineClass ?? "UNCLASSIFIED", out slot)) continue;
-                sb.AppendFormat("ENHANCE {0} COLOUR {1}\r\n", nav, slot);
+                int colNum;
+                if (!classToPdmsCol.TryGetValue(p.LineClass ?? "UNCLASSIFIED", out colNum)) continue;
+                sb.AppendFormat(CultureInfo.InvariantCulture, "ENHANCE {0} COLOUR {1}\r\n", nav, colNum);
                 sb.AppendLine("HANDLE ANY");
                 sb.AppendLine("ENDHANDLE");
             }
 
-            sb.AppendLine("REPR AUTOCOLOUR ON");
+            sb.AppendLine("AUTOCOLOUR ON");
             sb.AppendLine("HANDLE ANY");
             sb.AppendLine("ENDHANDLE");
             sb.AppendLine("REPR UPDATE");
@@ -1355,7 +1381,7 @@ namespace VfrPipeSupport.Aveva
                 string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_apply_linecolors.mac");
                 var sb = new StringBuilder();
                 sb.AppendLine("ONERROR CONTINUE");
-                AppendAvevaColorRulesScript(sb, pipes, classColors);
+                AppendAvevaColorRulesScript(sb, pipes, classColors, false);
 
                 _isInternalBusy = true;
                 try
@@ -1368,7 +1394,7 @@ namespace VfrPipeSupport.Aveva
                     _isInternalBusy = false;
                 }
 
-                statusMessage = string.Format("رنگ‌بندی بر اساس کلاس خط روی {0} خط لوله در نمای سه‌بعدی {1} اعمال شد.",
+                statusMessage = string.Format("رنگ‌بندی بر اساس کلاس خط (استاندارد Review Colour 1..50) روی {0} خط لوله در نمای سه‌بعدی {1} اعمال شد.",
                     pipes.Count, HostName);
                 return true;
             }
@@ -1399,14 +1425,13 @@ namespace VfrPipeSupport.Aveva
                     ? targetRvmOrNwdPath
                     : Path.ChangeExtension(targetRvmOrNwdPath, ".nwd");
 
-                // Export via a clean space-free ASCII staging path so PDMS EXPORT FILE never fails on Persian/spaced folder names!
+                // Stage to clean space-free Windows path (exact format used by PDMSUI\intf\review\mexpmain: NO leading '/' and NO 'OVER'!)
                 string stageDir = @"C:\Users\Public\PipingToolsStage";
                 try { if (!Directory.Exists(stageDir)) Directory.CreateDirectory(stageDir); }
                 catch { stageDir = Path.GetTempPath().TrimEnd('\\', '/'); }
 
                 string stageRvm = Path.Combine(stageDir, "vfr_lineclass_export.rvm");
                 if (File.Exists(stageRvm)) File.Delete(stageRvm);
-                string pdmsRvmPath = "/" + stageRvm.Replace("\\", "/");
 
                 string cleanSite = (siteScope ?? "").Trim();
                 bool allSites = string.IsNullOrEmpty(cleanSite) || cleanSite.StartsWith("(");
@@ -1423,20 +1448,32 @@ namespace VfrPipeSupport.Aveva
                 string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_export_rvm.mac");
                 var sb = new StringBuilder();
                 sb.AppendLine("ONERROR CONTINUE");
-                if (pipes != null && pipes.Count > 0)
-                    AppendAvevaColorRulesScript(sb, pipes, classColors);
+                sb.AppendLine("repre tube on");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendLine("repre lev pipe 6");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
 
-                sb.AppendLine("EXPORT FINISH");
+                // Exact AVEVA PDMS 12.1 SP4 official Review Export driver & sequence (PDMSUI\intf\review\mexpmain + DRIVER-CONFIG)
+                sb.AppendLine("export system /expdri.so");
                 sb.AppendLine("HANDLE ANY");
                 sb.AppendLine("ENDHANDLE");
-                sb.AppendFormat("EXPORT FILE \"{0}\" OVER\r\n", pdmsRvmPath);
-                sb.AppendLine("HANDLE ANY");
-                sb.AppendFormat("  EXPORT FILE {0} OVER\r\n", pdmsRvmPath);
-                sb.AppendLine("ENDHANDLE");
-                sb.AppendLine("EXPORT AUTOCOLOUR ON");
+                sb.AppendFormat("export file \"{0}\"\r\n", stageRvm);
+                sb.AppendLine("export encoding utfeight");
                 sb.AppendLine("HANDLE ANY");
                 sb.AppendLine("ENDHANDLE");
-                sb.AppendLine("EXPORT REPR ON");
+                sb.AppendLine("export filenote 'PipingTools Line-Class Colored Review Model - Supported by Vista Faraz Bam Co.'");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendLine("export holes on");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+
+                if (pipes != null && pipes.Count > 0)
+                    AppendAvevaColorRulesScript(sb, pipes, classColors, true);
+
+                sb.AppendLine("export repr on");
                 sb.AppendLine("HANDLE ANY");
                 sb.AppendLine("ENDHANDLE");
 
@@ -1444,18 +1481,18 @@ namespace VfrPipeSupport.Aveva
                 {
                     foreach (string st in sitesToExport)
                     {
-                        sb.AppendFormat("EXPORT {0}\r\n", st);
+                        sb.AppendFormat("export {0}\r\n", st);
                         sb.AppendLine("HANDLE ANY");
                         sb.AppendLine("ENDHANDLE");
                     }
                 }
                 else
                 {
-                    sb.AppendLine("EXPORT ALL SITE");
+                    sb.AppendLine("export ALL SITE");
                     sb.AppendLine("HANDLE ANY");
                     sb.AppendLine("ENDHANDLE");
                 }
-                sb.AppendLine("EXPORT FINISH");
+                sb.AppendLine("export finish");
 
                 _isInternalBusy = true;
                 try
@@ -1468,9 +1505,9 @@ namespace VfrPipeSupport.Aveva
                     _isInternalBusy = false;
                 }
 
-                if (!File.Exists(stageRvm))
+                if (!File.Exists(stageRvm) || new FileInfo(stageRvm).Length == 0)
                 {
-                    statusMessage = "فایل RVM توسط PDMS تولید نشد؛ مطمئن شوید در محیط Design هستید و SITE انتخابی دارای المان سه بعدی است.";
+                    statusMessage = "فایل RVM تولید نشد (لطفاً Command Window نرم‌افزار PDMS را بررسی کنید و مطمئن شوید SITE انتخابی دارای المان سه‌بعدی لوله‌کشی است).";
                     return false;
                 }
 
@@ -1486,9 +1523,9 @@ namespace VfrPipeSupport.Aveva
                 bool compiledNwd = LineClassColorManager.TryCompileToNwdWithNavisworks(new[] { finalRvmPath }, finalNwdPath, out nwdNote);
 
                 statusMessage = compiledNwd
-                    ? string.Format("✅ فایل رنگی RVM و فایل نهایی Navisworks (.NWD) بر اساس کلاس خط با موفقیت ساخته شدند:\r\n• NWD: {0}\r\n• RVM: {1}\r\n• Navisworks Color Profile: {2}",
+                    ? string.Format("فایل رنگی RVM و فایل نهایی Navisworks (.NWD) بر اساس کلاس خط با موفقیت ساخته شدند:\r\n• NWD: {0}\r\n• RVM: {1}\r\n• XML Profile: {2}",
                         finalNwdPath, finalRvmPath, xmlPath)
-                    : string.Format("✅ فایل سه‌بعدی رنگی RVM (با EXPORT AUTOCOLOUR ON بر اساس کلاس خط) و پروفایل رنگ Navisworks ساخته شدند:\r\n• RVM: {0}\r\n• XML Profile: {1}\r\n\r\n(فایل RVM را مستقیماً در Navisworks باز کرده و Save As .NWD بزنید؛ رنگ تمام کلاس‌های خط داخل آن ذخیره شده است.)",
+                    : string.Format("فایل سه‌بعدی رنگی RVM (با EXPORT AUTOCOLOUR ON بر اساس کلاس خط) با موفقیت تولید شد:\r\n• RVM: {0}\r\n• XML Profile: {1}\r\n\r\nفایل RVM را مستقیماً در Navisworks باز کرده و Save As .NWD بزنید؛ رنگ تمام کلاس‌های خط درون آن اعمال شده است.",
                         finalRvmPath, xmlPath);
                 return true;
             }
