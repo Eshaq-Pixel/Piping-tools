@@ -876,7 +876,7 @@ namespace VfrPipeSupport.Revit
             return sb.ToString();
         }
 
-        private static string ExtractStoredHash(FamilyInstance inst)
+        internal static string ExtractStoredHash(FamilyInstance inst)
         {
             string meta = ReadStr(inst, P_StateMeta, "");
             int idx = meta.IndexOf("HASH=", StringComparison.Ordinal);

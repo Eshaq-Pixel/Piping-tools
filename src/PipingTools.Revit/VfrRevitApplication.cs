@@ -102,6 +102,7 @@ namespace VfrPipeSupport.Revit
 
         public Result OnShutdown(UIControlledApplication application)
         {
+            RevitSupportQuickBarController.Shutdown(application);
             RevitFamilyEngine.UnregisterLiveParameterSync(application);
             return Result.Succeeded;
         }
@@ -168,7 +169,15 @@ namespace VfrPipeSupport.Revit
 
         public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
         {
-            return RunGeneratorDialog(commandData, ElementId.InvalidElementId, null, ref message);
+            UIDocument uidoc = commandData.Application.ActiveUIDocument;
+            if (uidoc == null || uidoc.Document == null)
+            {
+                TaskDialog.Show("VFR Pipe Support", "Please open a Revit project document first.");
+                return Result.Cancelled;
+            }
+
+            RevitSupportQuickBarController.ShowOrFocus(commandData.Application);
+            return Result.Succeeded;
         }
 
         internal static Result RunGeneratorDialog(
@@ -179,47 +188,7 @@ namespace VfrPipeSupport.Revit
         {
             try
             {
-                UIDocument uidoc = commandData.Application.ActiveUIDocument;
-                if (uidoc == null || uidoc.Document == null)
-                {
-                    TaskDialog.Show("VFR Pipe Support", "Please open a Revit project document first.");
-                    return Result.Cancelled;
-                }
-
-                string asmDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? ".";
-                string cfgPath = Path.Combine(asmDir, "SupportConfig.json");
-
-                IntPtr revitHwnd = commandData.Application.MainWindowHandle;
-                var owner = new RevitWindowOwner(revitHwnd);
-                var bridge = new RevitHostBridge(uidoc) { EditingInstanceId = editingInstanceId };
-
-                using (var form = new MainSupportForm(bridge, cfgPath))
-                {
-                    if (initialEditReq != null)
-                        form.LoadRequestForEdit(initialEditReq);
-
-                    while (true)
-                    {
-                        DialogResult dr = (revitHwnd != IntPtr.Zero) ? form.ShowDialog(owner) : form.ShowDialog();
-                        if (dr == DialogResult.Retry && bridge.PendingPickAction != ExternalPickAction.None)
-                        {
-                            ExternalPickAction pickAction = bridge.PendingPickAction;
-                            bridge.PendingPickAction = ExternalPickAction.None;
-                            form.StartPosition = FormStartPosition.Manual;
-
-                            if (revitHwnd != IntPtr.Zero)
-                                SetForegroundWindow(revitHwnd);
-
-                            string pickMsg;
-                            PipeContext picked = bridge.ExecutePendingPick(pickAction, out pickMsg);
-                            form.ApplyExternalPickResult(picked, pickMsg);
-                            continue;
-                        }
-                        break;
-                    }
-                }
-
-                return Result.Succeeded;
+                return RunFullStudioModal(commandData.Application, editingInstanceId, initialEditReq);
             }
             catch (Exception ex)
             {
@@ -228,10 +197,72 @@ namespace VfrPipeSupport.Revit
                 return Result.Failed;
             }
         }
+
+        internal static Result RunFullStudioModal(
+            UIApplication uiApp,
+            ElementId editingInstanceId,
+            SupportBuildRequest initialEditReq)
+        {
+            UIDocument uidoc = uiApp != null ? uiApp.ActiveUIDocument : null;
+            if (uidoc == null || uidoc.Document == null)
+            {
+                TaskDialog.Show("VFR Pipe Support", "Please open a Revit project document first.");
+                return Result.Cancelled;
+            }
+
+            string asmDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? ".";
+            string cfgPath = Path.Combine(asmDir, "SupportConfig.json");
+
+            IntPtr revitHwnd = uiApp.MainWindowHandle;
+            var owner = new RevitWindowOwner(revitHwnd);
+            var bridge = new RevitHostBridge(uidoc) { EditingInstanceId = editingInstanceId };
+
+            using (var form = new MainSupportForm(bridge, cfgPath))
+            {
+                if (initialEditReq != null)
+                    form.LoadRequestForEdit(initialEditReq);
+
+                while (true)
+                {
+                    DialogResult dr = (revitHwnd != IntPtr.Zero) ? form.ShowDialog(owner) : form.ShowDialog();
+                    if (dr == DialogResult.Retry && bridge.PendingPickAction != ExternalPickAction.None)
+                    {
+                        ExternalPickAction pickAction = bridge.PendingPickAction;
+                        bridge.PendingPickAction = ExternalPickAction.None;
+                        form.StartPosition = FormStartPosition.Manual;
+
+                        if (revitHwnd != IntPtr.Zero)
+                            SetForegroundWindow(revitHwnd);
+
+                        string pickMsg;
+                        PipeContext picked = bridge.ExecutePendingPick(pickAction, out pickMsg);
+                        form.ApplyExternalPickResult(picked, pickMsg);
+                        continue;
+                    }
+                    break;
+                }
+            }
+
+            return Result.Succeeded;
+        }
     }
 
     /// <summary>
-    /// Selects an existing placed VFR Pipe Support FamilyInstance and opens it in the 4-View UI for full parametric editing.
+    /// Opens the full 4-View Engineering Window (for dual-monitor workstations or detailed script/override inspection).
+    /// </summary>
+    [Transaction(TransactionMode.Manual)]
+    [Regeneration(RegenerationOption.Manual)]
+    public class OpenFullSupportStudioCommand : IExternalCommand
+    {
+        public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
+        {
+            RevitSupportQuickBarController.Shutdown();
+            return OpenSupportGeneratorCommand.RunGeneratorDialog(commandData, ElementId.InvalidElementId, null, ref message);
+        }
+    }
+
+    /// <summary>
+    /// Selects an existing placed VFR Pipe Support FamilyInstance and loads its parameters onto the top Single-Monitor Modify Bar.
     /// </summary>
     [Transaction(TransactionMode.Manual)]
     [Regeneration(RegenerationOption.Manual)]
@@ -245,9 +276,8 @@ namespace VfrPipeSupport.Revit
             FamilyInstance target = FindOrPickVfrSupport(uidoc);
             if (target == null) return Result.Cancelled;
 
-            var repo = new StandardSupportRepository();
-            SupportBuildRequest existingReq = RevitFamilyEngine.ReadRequestFromInstance(target, repo);
-            return OpenSupportGeneratorCommand.RunGeneratorDialog(commandData, target.Id, existingReq, ref message);
+            RevitSupportQuickBarController.ShowOrFocus(commandData.Application, target.Id, false);
+            return Result.Succeeded;
         }
 
         internal static FamilyInstance FindOrPickVfrSupport(UIDocument uidoc)

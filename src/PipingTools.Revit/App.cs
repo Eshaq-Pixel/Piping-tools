@@ -48,12 +48,14 @@ namespace PipingIso.Revit
             AddBtn(panelCalc, "PipingStress", "3D Stress\n(Pipe & Duct)", dll, "PipingIso.Revit.PipingStressCommand",
                 "CAESAR II & ANSYS 3D Stress, Thermal Flexibility, ASME B31.3 & SMACNA Duct Structural/Panel Analyzer", "stress");
 
-            // Panel 3: Standard Pipe Supports (119 Parametric Revit Families + MTO)
+            // Panel 3: Standard Pipe Supports (119 Parametric Revit Families + Single-Monitor Options Bar + MTO)
             var panelSup = app.CreateRibbonPanel(tab, "3. Standard Supports (119 Types)");
-            AddBtn(panelSup, "VfrPipeSupportBtn", "Pipe Support\nGenerator", dll, "VfrPipeSupport.Revit.OpenSupportGeneratorCommand",
-                "Create Parametric Pipe Support Loadable Families (all 119 standards from P0206-000000-VFR-DRW-PD-001) + Per-Line MTO", "support_gen");
-            AddBtn(panelSup, "VfrEditSupportFamilyBtn", "Edit Support\nFamily", dll, "VfrPipeSupport.Revit.EditSelectedSupportCommand",
-                "Re-open any placed VFR Pipe Support Family in the 4-View Engineering Preview to modify its standard type or dimensions", "support_edit");
+            AddBtn(panelSup, "VfrPipeSupportBtn", "Pipe Support\nOptions Bar", dll, "VfrPipeSupport.Revit.OpenSupportGeneratorCommand",
+                "Open the compact horizontal Pipe Support Options Bar right below Revit's Ribbon (like Modify | Place Pipe) — ideal for single-monitor placement & live editing", "support_gen");
+            AddBtn(panelSup, "VfrEditSupportFamilyBtn", "Modify\nSupport", dll, "VfrPipeSupport.Revit.EditSelectedSupportCommand",
+                "Select any placed VFR Pipe Support and edit all parameters live in the top horizontal Modify Bar without blocking the 3D view", "support_edit");
+            AddBtn(panelSup, "VfrFullSupportStudioBtn", "Full 4-View\nStudio", dll, "VfrPipeSupport.Revit.OpenFullSupportStudioCommand",
+                "Open the full 4-View Engineering Preview & MTO Studio window", "params");
             AddBtn(panelSup, "VfrExportSupportRfaBtn", "Export .RFA\nFamily", dll, "VfrPipeSupport.Revit.ExportSupportRfaCommand",
                 "Export any placed VFR Pipe Support Family directly to a standalone .rfa Revit Family file", "support_rfa");
 
@@ -239,6 +241,7 @@ namespace PipingIso.Revit
 
         public Result OnShutdown(UIControlledApplication app)
         {
+            try { VfrPipeSupport.Revit.RevitSupportQuickBarController.Shutdown(app); } catch { }
             try { VfrPipeSupport.Revit.RevitFamilyEngine.UnregisterLiveParameterSync(app); } catch { }
             return Result.Succeeded;
         }
