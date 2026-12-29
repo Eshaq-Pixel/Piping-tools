@@ -39,6 +39,97 @@ namespace VfrPipeSupport.Core.Engine
                 sb.AppendFormat("!origPipeRef = {0}\r\n", req.Pipe.RefNo);
             else
                 sb.AppendLine("!origPipeRef = !!CE");
+            sb.AppendLine("!newAttaRefStr = ''");
+
+            // If updating an existing placed support (Edit Mode), cleanly remove its old ATTA and old STRU first
+            bool isReplacingExisting = !string.IsNullOrEmpty(req.ReplaceExistingStruRef) ||
+                                       !string.IsNullOrEmpty(req.ReplaceExistingAttaRef) ||
+                                       !string.IsNullOrEmpty(req.ReplaceExistingTag);
+            if (isReplacingExisting)
+            {
+                sb.AppendLine("$* --- Replace Existing Support STRU & Isodraft ATTA (Edit Mode) ---");
+                if (!string.IsNullOrEmpty(req.ReplaceExistingAttaRef))
+                {
+                    sb.AppendFormat("{0}\r\n", req.ReplaceExistingAttaRef.Trim());
+                    sb.AppendLine("HANDLE ANY");
+                    sb.AppendLine("ELSEHANDLE NONE");
+                    sb.AppendLine("  IF (!!CE.TYPE EQ 'ATTA') THEN");
+                    sb.AppendLine("    IF (!origPipeRef EQ !!CE) THEN");
+                    sb.AppendLine("      !origPipeRef = !!CE.OWNER");
+                    sb.AppendLine("    ENDIF");
+                    sb.AppendLine("    REM CE");
+                    sb.AppendLine("    HANDLE ANY");
+                    sb.AppendLine("    ENDHANDLE");
+                    sb.AppendLine("    DELETE ATTA");
+                    sb.AppendLine("    HANDLE ANY");
+                    sb.AppendLine("    ENDHANDLE");
+                    sb.AppendLine("  ENDIF");
+                    sb.AppendLine("ENDHANDLE");
+                }
+
+                string oldAttaTag = !string.IsNullOrEmpty(req.ReplaceExistingTag)
+                    ? req.ReplaceExistingTag.Trim().TrimStart('/')
+                    : tag;
+                if (!string.IsNullOrEmpty(oldAttaTag))
+                {
+                    sb.AppendLine("$!origPipeRef");
+                    sb.AppendLine("HANDLE ANY");
+                    sb.AppendLine("ELSEHANDLE NONE");
+                    sb.AppendLine("  !attaScope = !!CE");
+                    sb.AppendLine("  IF (!attaScope.TYPE NEQ 'PIPE' AND !attaScope.TYPE NEQ 'BRAN') THEN");
+                    sb.AppendLine("    !attaScope = !attaScope.OWNER");
+                    sb.AppendLine("    HANDLE ANY");
+                    sb.AppendLine("    ENDHANDLE");
+                    sb.AppendLine("  ENDIF");
+                    sb.AppendLine("  $!attaScope");
+                    sb.AppendLine("  HANDLE ANY");
+                    sb.AppendLine("  ELSEHANDLE NONE");
+                    sb.AppendLine("    VAR !oldAttas COLLECT ALL ATTA FOR CE");
+                    sb.AppendLine("    HANDLE ANY");
+                    sb.AppendLine("      !oldAttas = object ARRAY()");
+                    sb.AppendLine("    ENDHANDLE");
+                    sb.AppendLine("    DO !oa VALUES !oldAttas");
+                    sb.AppendLine("      !oad = !oa.dbref()");
+                    sb.AppendLine("      HANDLE ANY");
+                    sb.AppendLine("        SKIP");
+                    sb.AppendLine("      ENDHANDLE");
+                    sb.AppendLine("      !oaStex = ''");
+                    sb.AppendLine("      !oaStex = !oad.stex");
+                    sb.AppendLine("      HANDLE ANY");
+                    sb.AppendLine("      ENDHANDLE");
+                    sb.AppendFormat("      IF (!oaStex EQ '{0}') THEN\r\n", EscapePdms(oldAttaTag));
+                    sb.AppendLine("        IF (!origPipeRef EQ !oad) THEN");
+                    sb.AppendLine("          !origPipeRef = !oad.OWNER");
+                    sb.AppendLine("        ENDIF");
+                    sb.AppendLine("        $!oad");
+                    sb.AppendLine("        REM CE");
+                    sb.AppendLine("        HANDLE ANY");
+                    sb.AppendLine("        ENDHANDLE");
+                    sb.AppendLine("        DELETE ATTA");
+                    sb.AppendLine("        HANDLE ANY");
+                    sb.AppendLine("        ENDHANDLE");
+                    sb.AppendLine("      ENDIF");
+                    sb.AppendLine("    ENDDO");
+                    sb.AppendLine("  ENDHANDLE");
+                    sb.AppendLine("ENDHANDLE");
+                }
+
+                if (!string.IsNullOrEmpty(req.ReplaceExistingStruRef))
+                {
+                    sb.AppendFormat("{0}\r\n", req.ReplaceExistingStruRef.Trim());
+                    sb.AppendLine("HANDLE ANY");
+                    sb.AppendLine("ELSEHANDLE NONE");
+                    sb.AppendLine("  IF (!!CE.TYPE EQ 'STRU') THEN");
+                    sb.AppendLine("    REM CE");
+                    sb.AppendLine("    HANDLE ANY");
+                    sb.AppendLine("    ENDHANDLE");
+                    sb.AppendLine("    DELETE STRU");
+                    sb.AppendLine("    HANDLE ANY");
+                    sb.AppendLine("    ENDHANDLE");
+                    sb.AppendLine("  ENDIF");
+                    sb.AppendLine("ENDHANDLE");
+                }
+            }
 
             // Ensure target ZONE exists
             sb.AppendFormat("{0}\r\n", zoneName);
@@ -82,27 +173,28 @@ namespace VfrPipeSupport.Core.Engine
                 else details.Add(e);
             }
 
-            // Always prepare SUBS reference for detail primitives and real 3D extruded profiles
-            bool needSubs = details.Count > 0 || (sections.Count > 0 && (config.FallbackBoxWhenSprefMissing || config.AlwaysUseExtrudedProfiles));
-            if (needSubs)
-            {
-                sb.AppendLine("$!newStruRef");
-                sb.AppendFormat("NEW SUBS {0}-DET\r\n", pdmsStruName);
-                sb.AppendLine("HANDLE ANY");
-                sb.AppendLine("  NEW SUBS");
-                sb.AppendLine("ENDHANDLE");
-                sb.AppendLine("PURP 'SUPP'");
-                sb.AppendFormat("POS {0} WRT WORLD\r\n", centerPosPdms);
-                sb.AppendLine(centerOriPdms);
-                sb.AppendLine("!subsRef = !!CE");
-            }
+            // Always create SUBS (holds detail primitives, real 3D extruded profiles, and lossless VFR2 pipe/offset edit metadata)
+            string vfr1Meta = FormatVfr1Metadata(req);
+            string vfr2Meta = FormatVfr2Metadata(req, geomCenter);
 
-            // Always create centered FRMW with snappable center P-Point (PNODE) for effortless Move/Rotate/Model Editor
+            sb.AppendLine("$!newStruRef");
+            sb.AppendFormat("NEW SUBS {0}-DET\r\n", pdmsStruName);
+            sb.AppendLine("HANDLE ANY");
+            sb.AppendLine("  NEW SUBS");
+            sb.AppendLine("ENDHANDLE");
+            sb.AppendFormat("DESC '{0}'\r\n", EscapePdms(vfr2Meta));
+            sb.AppendLine("PURP 'SUPP'");
+            sb.AppendFormat("POS {0} WRT WORLD\r\n", centerPosPdms);
+            sb.AppendLine(centerOriPdms);
+            sb.AppendLine("!subsRef = !!CE");
+
+            // Always create centered FRMW with snappable center P-Point (PNODE) and lossless VFR1 parameter edit metadata
             sb.AppendLine("$!newStruRef");
             sb.AppendFormat("NEW FRMW {0}-FRM\r\n", pdmsStruName);
             sb.AppendLine("HANDLE ANY");
             sb.AppendLine("  NEW FRMW");
             sb.AppendLine("ENDHANDLE");
+            sb.AppendFormat("DESC '{0}'\r\n", EscapePdms(vfr1Meta));
             sb.AppendLine("PURP 'SUPP'");
             sb.AppendFormat("POS {0} WRT WORLD\r\n", centerPosPdms);
             sb.AppendLine(centerOriPdms);
@@ -280,6 +372,9 @@ namespace VfrPipeSupport.Core.Engine
                 sb.AppendFormat("      ATTY {0}\r\n", string.IsNullOrEmpty(config.AttaType) ? "CCCC" : config.AttaType);
                 sb.AppendFormat("      STEX '{0}'\r\n", EscapePdms(tag));
                 sb.AppendFormat("      POS {0} WRT WORLD\r\n", req.Pipe.Position.ToPdmsPosition());
+                sb.AppendLine("      !newAttaRefStr = !!CE.REF.STRING()");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("      ENDHANDLE");
                 sb.AppendLine("    ENDHANDLE");
                 sb.AppendLine("  ENDIF");
                 sb.AppendLine("ENDHANDLE");
@@ -454,6 +549,326 @@ namespace VfrPipeSupport.Core.Engine
         {
             if (string.IsNullOrEmpty(s)) return "";
             return s.Replace("'", "''");
+        }
+
+        private static string CleanMetaToken(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Replace("|", "").Replace("~", "").Replace("'", "").Trim();
+        }
+
+        /// <summary>
+        /// Serializes all support standard & override parameters into a compact PDMS 12.1 DESC string (&lt;= 115 chars) stored on FRMW.
+        /// Format: VFR1|Std|Sub|H|A|B|Rot|Rol|HC|Mat|FM|Flags(LPA)|Area|Ser|MP|OM|OT|OH,OL,OW,OTK,OC
+        /// </summary>
+        public static string FormatVfr1Metadata(SupportBuildRequest req)
+        {
+            if (req == null || req.Standard == null) return "VFR1|GS1";
+            string flags = string.Concat(
+                req.LongerShoe ? "1" : "0",
+                req.IncludeReinfPad ? "1" : "0",
+                req.CreateAttaForIsodraft ? "1" : "0");
+
+            string meta = string.Format(CultureInfo.InvariantCulture,
+                "VFR1|{0}|{1}|{2:0.#}|{3:0.#}|{4:0.#}|{5:0.#}|{6:0.#}|{7}|{8}|{9}|{10}|{11}|{12}|{13}|{14}|{15}|{16:0.#},{17:0.#},{18:0.#},{19:0.#},{20:0.#}",
+                CleanMetaToken(req.Standard.Code),
+                CleanMetaToken(req.SubType),
+                req.HeightH,
+                req.SpanA,
+                req.OffsetB,
+                req.RotationDeg,
+                req.RollDeg,
+                CleanMetaToken(req.ShoeHeightCode),
+                CleanMetaToken(req.MaterialCode),
+                CleanMetaToken(req.FieldMethod),
+                flags,
+                CleanMetaToken(req.AreaNo),
+                CleanMetaToken(req.SerialNo),
+                CleanMetaToken(req.MotherPipeSize),
+                CleanMetaToken(req.OverrideMemberSize),
+                CleanMetaToken(req.OverrideTrunnionSize),
+                req.OverrideHeightH,
+                req.OverrideLengthL,
+                req.OverrideWidthB,
+                req.OverrideThicknessT,
+                req.OverrideClearanceMm);
+
+            return meta.Length <= 118 ? meta : meta.Substring(0, 118);
+        }
+
+        /// <summary>
+        /// Serializes exact 3D pipe centerline position, direction, OD, insulation, centroid offset, and pipe refno (&lt;= 115 chars) on SUBS.
+        /// Format: VFR2|Nps|Od|Insu|PosE,PosN,PosU|DirE,DirN,DirU|dGcE,dGcN,dGcU|PipeRef
+        /// </summary>
+        public static string FormatVfr2Metadata(SupportBuildRequest req, Vector3D geomCenter)
+        {
+            PipeContext p = (req != null && req.Pipe != null) ? req.Pipe : new PipeContext();
+            Vector3D dir = p.Direction.Normalize();
+            Vector3D dGc = geomCenter - p.Position;
+            string meta = string.Format(CultureInfo.InvariantCulture,
+                "VFR2|{0}|{1:0.#}|{2:0.#}|{3:0.#},{4:0.#},{5:0.#}|{6:0.####},{7:0.####},{8:0.####}|{9:0.#},{10:0.#},{11:0.#}|{12}",
+                CleanMetaToken(p.NpsSize),
+                p.PipeOdMm,
+                p.InsulationThicknessMm,
+                p.Position.X, p.Position.Y, p.Position.Z,
+                dir.X, dir.Y, dir.Z,
+                dGc.X, dGc.Y, dGc.Z,
+                CleanMetaToken(p.RefNo));
+
+            return meta.Length <= 118 ? meta : meta.Substring(0, 118);
+        }
+
+        /// <summary>
+        /// Reconstructs a full SupportBuildRequest from PDMS/E3D STRU attributes (supporting BOTH lossless VFR1/VFR2 metadata
+        /// AND already-placed legacy VFR supports via STRU.DESC + live 3D coordinates + host pipe/ATTA geometry).
+        /// </summary>
+        public static SupportBuildRequest ReconstructRequestFromPdmsData(
+            StandardSupportRepository repo,
+            string struRef,
+            string struName,
+            string zoneName,
+            string struDesc,
+            string frmDesc,
+            string subDesc,
+            Vector3D liveStruPos,
+            Vector3D liveStruAxisX,
+            bool hasLiveStruTransform,
+            string attaRef,
+            Vector3D? legacyPipePos,
+            Vector3D? legacyPipeDir,
+            string legacyPipeRefNo,
+            double? legacyPipeInsuMm,
+            double? legacyMinPrimU,
+            double? legacyMaxPrimU)
+        {
+            if (repo == null) repo = new StandardSupportRepository();
+
+            string cleanName = (struName ?? "").Trim().TrimStart('/');
+            string tagFromDesc = cleanName;
+            string stdFromDesc = "";
+            string npsFromDesc = "6\"";
+            string pipeNameFromDesc = "";
+
+            // Parse STRU.DESC: "TAG | STDCODE | NPS 6" | /LINE-NAME"
+            if (!string.IsNullOrEmpty(struDesc) && struDesc.IndexOf('|') >= 0)
+            {
+                string[] dp = struDesc.Split('|');
+                if (dp.Length >= 1 && !string.IsNullOrEmpty(dp[0].Trim())) tagFromDesc = dp[0].Trim();
+                if (dp.Length >= 2) stdFromDesc = dp[1].Trim();
+                if (dp.Length >= 3) npsFromDesc = dp[2].Replace("NPS", "").Trim();
+                if (dp.Length >= 4) pipeNameFromDesc = dp[3].Trim();
+            }
+
+            if (string.IsNullOrEmpty(stdFromDesc) && !string.IsNullOrEmpty(cleanName))
+            {
+                // Match longest standard code prefix from STRU name (e.g. "GS6A-4-100-003" -> "GS6")
+                SupportStandardDef bestMatch = null;
+                foreach (var cand in repo.GetAll())
+                {
+                    if (cleanName.StartsWith(cand.Code, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (bestMatch == null || cand.Code.Length > bestMatch.Code.Length)
+                            bestMatch = cand;
+                    }
+                }
+                if (bestMatch != null) stdFromDesc = bestMatch.Code;
+            }
+
+            bool hasVfr1 = !string.IsNullOrEmpty(frmDesc) && frmDesc.StartsWith("VFR1|", StringComparison.OrdinalIgnoreCase);
+            bool hasVfr2 = !string.IsNullOrEmpty(subDesc) && subDesc.StartsWith("VFR2|", StringComparison.OrdinalIgnoreCase);
+
+            string[] f1 = hasVfr1 ? frmDesc.Split('|') : null;
+            if (f1 != null && f1.Length >= 2 && !string.IsNullOrEmpty(f1[1]))
+                stdFromDesc = f1[1].Trim();
+
+            SupportStandardDef def = repo.GetByCode(stdFromDesc);
+            if (def == null) return null;
+
+            var req = new SupportBuildRequest
+            {
+                Standard = def,
+                TargetZone = !string.IsNullOrEmpty(zoneName) ? zoneName : "/ZONE-PIPE-SUPPORTS",
+                SubType = def.UsesSubType ? (def.DefaultSubType ?? "") : "",
+                HeightH = def.DefaultH > 0 ? def.DefaultH : 500.0,
+                SpanA = def.DefaultA > 0 ? def.DefaultA : 600.0,
+                OffsetB = def.DefaultB >= 0 ? def.DefaultB : 200.0,
+                ReplaceExistingStruRef = !string.IsNullOrEmpty(struRef) ? struRef : (!string.IsNullOrEmpty(struName) ? struName : ""),
+                ReplaceExistingAttaRef = attaRef ?? "",
+                ReplaceExistingTag = !string.IsNullOrEmpty(tagFromDesc) ? tagFromDesc : cleanName
+            };
+
+            // 1. Reconstruct PipeContext
+            PipeSizeInfo szInfo = PipeSizeTable.FromNps(string.IsNullOrEmpty(npsFromDesc) ? "6\"" : npsFromDesc);
+            var pipe = new PipeContext
+            {
+                RefNo = legacyPipeRefNo ?? "",
+                ElementType = "PIPE",
+                PipeName = !string.IsNullOrEmpty(pipeNameFromDesc) ? pipeNameFromDesc : "PIPE-LINE",
+                NpsSize = szInfo.Nps,
+                NominalBoreMm = szInfo.DnMm,
+                PipeOdMm = szInfo.OdMm,
+                InsulationThicknessMm = legacyPipeInsuMm.HasValue ? Math.Max(0.0, legacyPipeInsuMm.Value) : 0.0,
+                Position = legacyPipePos.HasValue ? legacyPipePos.Value : liveStruPos,
+                Direction = (legacyPipeDir.HasValue && legacyPipeDir.Value.Length > 1e-6)
+                    ? legacyPipeDir.Value.Normalize()
+                    : (liveStruAxisX.Length > 1e-6 ? liveStruAxisX.Normalize() : new Vector3D(1, 0, 0))
+            };
+
+            if (hasVfr2)
+            {
+                string[] f2 = subDesc.Split('|');
+                if (f2.Length >= 2 && !string.IsNullOrEmpty(f2[1]))
+                {
+                    PipeSizeInfo p2 = PipeSizeTable.FromNps(f2[1]);
+                    pipe.NpsSize = p2.Nps;
+                    pipe.NominalBoreMm = p2.DnMm;
+                    pipe.PipeOdMm = p2.OdMm;
+                }
+                if (f2.Length >= 3) pipe.PipeOdMm = ParseMetaD(f2[2], pipe.PipeOdMm);
+                if (f2.Length >= 4) pipe.InsulationThicknessMm = Math.Max(0.0, ParseMetaD(f2[3], pipe.InsulationThicknessMm));
+                Vector3D storedPos = pipe.Position;
+                if (f2.Length >= 5) storedPos = ParseVec3(f2[4], storedPos);
+                if (f2.Length >= 6)
+                {
+                    Vector3D dVec = ParseVec3(f2[5], pipe.Direction);
+                    if (dVec.Length > 1e-6) pipe.Direction = dVec.Normalize();
+                }
+                if (f2.Length >= 7 && hasLiveStruTransform)
+                {
+                    // If designer nudged/moved the support STRU in PDMS Model Editor, apply that exact world delta!
+                    Vector3D dGc = ParseVec3(f2[6], new Vector3D(0, 0, 0));
+                    Vector3D expectedCenter = storedPos + dGc;
+                    Vector3D moveDelta = liveStruPos - expectedCenter;
+                    if (moveDelta.Length > 1.0 && moveDelta.Length < 500000.0)
+                        storedPos = storedPos + moveDelta;
+                }
+                pipe.Position = storedPos;
+                if (f2.Length >= 8 && !string.IsNullOrEmpty(f2[7]))
+                    pipe.RefNo = f2[7].Trim();
+            }
+
+            req.Pipe = pipe;
+
+            // 2. Reconstruct Support Parameters (Lossless VFR1 or Legacy Tag + Geometry Fallback)
+            if (hasVfr1 && f1.Length >= 15)
+            {
+                req.SubType = f1[2];
+                req.HeightH = ParseMetaD(f1[3], req.HeightH);
+                req.SpanA = ParseMetaD(f1[4], req.SpanA);
+                req.OffsetB = ParseMetaD(f1[5], req.OffsetB);
+                req.RotationDeg = ParseMetaD(f1[6], 0.0);
+                req.RollDeg = ParseMetaD(f1[7], 0.0);
+                if (!string.IsNullOrEmpty(f1[8])) req.ShoeHeightCode = f1[8];
+                if (!string.IsNullOrEmpty(f1[9])) req.MaterialCode = f1[9];
+                if (!string.IsNullOrEmpty(f1[10])) req.FieldMethod = f1[10];
+                string flags = f1[11] ?? "";
+                if (flags.Length >= 1) req.LongerShoe = flags[0] == '1';
+                if (flags.Length >= 2) req.IncludeReinfPad = flags[1] == '1';
+                if (flags.Length >= 3) req.CreateAttaForIsodraft = flags[2] == '1';
+                if (!string.IsNullOrEmpty(f1[12])) req.AreaNo = f1[12];
+                if (!string.IsNullOrEmpty(f1[13])) req.SerialNo = f1[13];
+                if (!string.IsNullOrEmpty(f1[14])) req.MotherPipeSize = f1[14];
+                if (f1.Length >= 16) req.OverrideMemberSize = f1[15] ?? "";
+                if (f1.Length >= 17) req.OverrideTrunnionSize = f1[16] ?? "";
+                if (f1.Length >= 18 && !string.IsNullOrEmpty(f1[17]))
+                {
+                    string[] ov = f1[17].Split(',');
+                    if (ov.Length >= 1) req.OverrideHeightH = ParseMetaD(ov[0], 0.0);
+                    if (ov.Length >= 2) req.OverrideLengthL = ParseMetaD(ov[1], 0.0);
+                    if (ov.Length >= 3) req.OverrideWidthB = ParseMetaD(ov[2], 0.0);
+                    if (ov.Length >= 4) req.OverrideThicknessT = ParseMetaD(ov[3], 0.0);
+                    if (ov.Length >= 5) req.OverrideClearanceMm = ParseMetaD(ov[4], -1.0);
+                }
+
+                // If designer rotated the STRU in PDMS around U ("Rot Last +90" / Model Editor), reflect live RotationDeg!
+                if (hasLiveStruTransform && liveStruAxisX.Length > 0.2)
+                {
+                    double liveRot = ComputePlanRotationFromPipe(pipe, liveStruAxisX);
+                    if (Math.Abs(NormalizeDeg180(liveRot - req.RotationDeg)) > 1.0)
+                        req.RotationDeg = Math.Round(liveRot, 1);
+                }
+            }
+            else
+            {
+                // Legacy placed support without VFR1: parse tokens from tag + estimate orientation & height H from 3D model
+                req.MaterialCode = MaterialTable.GuessFromPipeSpec(pipe.PipeName);
+                req.ShoeHeightCode = PipeSizeTable.GetShoeHeightCode(pipe.InsulationThicknessMm);
+                SupportCodingEngine.TryExtractTokensFromTag(def, req.ReplaceExistingTag, req);
+                pipe.MaterialCode = req.MaterialCode;
+
+                if (def.UsesShoeHeightCode)
+                    req.HeightH = PipeSizeTable.GetShoeHeightFromCode(req.ShoeHeightCode);
+
+                if (hasLiveStruTransform && liveStruAxisX.Length > 0.2 && legacyPipeDir.HasValue)
+                    req.RotationDeg = Math.Round(ComputePlanRotationFromPipe(pipe, liveStruAxisX), 1);
+
+                if (def.UsesHeightH && !def.UsesShoeHeightCode && legacyPipePos.HasValue)
+                {
+                    bool fromCl = SupportGeometryBuilder.IsHeightFromPipeCenterline(def);
+                    double elevE = fromCl ? pipe.Position.Z : (pipe.Position.Z - pipe.PipeOdMm * 0.5);
+                    if ((def.Archetype == GeometryArchetype.PortalFrameHanging || def.Code == "RS28") && legacyMaxPrimU.HasValue)
+                    {
+                        double estH = Math.Round(legacyMaxPrimU.Value - elevE);
+                        if (estH >= 50.0 && estH <= 5000.0) req.HeightH = estH;
+                    }
+                    else if (legacyMinPrimU.HasValue)
+                    {
+                        double estH = Math.Round(elevE - legacyMinPrimU.Value);
+                        if (estH >= 50.0 && estH <= 5000.0) req.HeightH = estH;
+                    }
+                }
+            }
+
+            req.Pipe.MaterialCode = req.MaterialCode;
+            return req;
+        }
+
+        private static double ComputePlanRotationFromPipe(PipeContext pipe, Vector3D struAxisX)
+        {
+            Vector3D ax = new Vector3D(struAxisX.X, struAxisX.Y, 0);
+            if (ax.Length < 1e-5) return 0.0;
+            ax = ax.Normalize();
+
+            if (pipe != null && pipe.IsVertical)
+            {
+                return NormalizeDeg180(Math.Atan2(ax.X, ax.Y) * 180.0 / Math.PI);
+            }
+
+            Vector3D pDir = (pipe != null && pipe.Direction.Length > 1e-6) ? pipe.Direction : new Vector3D(1, 0, 0);
+            Vector3D horiz = new Vector3D(pDir.X, pDir.Y, 0);
+            if (horiz.Length < 1e-5) horiz = new Vector3D(1, 0, 0);
+            horiz = horiz.Normalize();
+
+            double cosR = horiz.X * ax.X + horiz.Y * ax.Y;
+            double sinR = horiz.Y * ax.X - horiz.X * ax.Y;
+            return NormalizeDeg180(Math.Atan2(sinR, cosR) * 180.0 / Math.PI);
+        }
+
+        private static double NormalizeDeg180(double deg)
+        {
+            while (deg > 180.0) deg -= 360.0;
+            while (deg <= -180.0) deg += 360.0;
+            return deg;
+        }
+
+        private static double ParseMetaD(string s, double fallback)
+        {
+            if (string.IsNullOrEmpty(s)) return fallback;
+            double v;
+            if (double.TryParse(s.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out v))
+                return v;
+            return fallback;
+        }
+
+        private static Vector3D ParseVec3(string csv, Vector3D fallback)
+        {
+            if (string.IsNullOrEmpty(csv)) return fallback;
+            string[] p = csv.Split(',');
+            if (p.Length < 3) return fallback;
+            return new Vector3D(
+                ParseMetaD(p[0], fallback.X),
+                ParseMetaD(p[1], fallback.Y),
+                ParseMetaD(p[2], fallback.Z));
         }
     }
 }

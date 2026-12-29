@@ -81,5 +81,102 @@ namespace VfrPipeSupport.Core.Engine
             }
             return sb.Length > 0 ? sb.ToString() : "001";
         }
+
+        /// <summary>
+        /// Extracts SubType, AreaNo, SerialNo, MaterialCode, ShoeHeightCode, LongerShoe, IncludeReinfPad, and FieldMethod
+        /// from an existing support tag (e.g. "GS6A-4-100-003", "S1-6-100-001K-bLP", "FS1A-S-100-002") for legacy PDMS supports.
+        /// </summary>
+        public static void TryExtractTokensFromTag(SupportStandardDef def, string supportTag, SupportBuildRequest target)
+        {
+            if (def == null || target == null || string.IsNullOrEmpty(supportTag)) return;
+
+            string clean = supportTag.Trim().TrimStart('/');
+            string[] parts = clean.Split('-');
+            if (parts.Length == 0) return;
+
+            string tpl = string.IsNullOrEmpty(def.CodingTemplate)
+                ? def.Code + "-{Size}-{Area}-{Serial}"
+                : def.CodingTemplate;
+
+            // 1. SubType directly appended to Standard.Code in first segment (e.g. "GS6A", "AS8A", "RF7B", "FS1A")
+            if (def.UsesSubType && parts[0].StartsWith(def.Code, StringComparison.OrdinalIgnoreCase) && parts[0].Length > def.Code.Length)
+            {
+                string candSub = parts[0].Substring(def.Code.Length).Trim().ToUpperInvariant();
+                if (def.SubTypes != null)
+                {
+                    foreach (string st in def.SubTypes)
+                    {
+                        if (string.Equals(st, candSub, StringComparison.OrdinalIgnoreCase))
+                        {
+                            target.SubType = st;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // 2. Field Method token (FS1/FS2: "FS1A-S-100-001")
+            if (tpl.IndexOf("{Method}", StringComparison.OrdinalIgnoreCase) >= 0 && parts.Length >= 4)
+            {
+                string mTok = parts[1].Trim().ToUpperInvariant();
+                if (mTok == "S" || mTok == "C")
+                    target.FieldMethod = mTok;
+            }
+
+            // 3. Trailing ShoeHeightCode + LongerShoe (L) + ReinfPad (P) token (e.g. "...-001K-bLP" or "...-001K-c")
+            int serialIdx = parts.Length - 1;
+            if (tpl.IndexOf("-{HCode}", StringComparison.OrdinalIgnoreCase) >= 0 && parts.Length >= 3)
+            {
+                string tail = parts[parts.Length - 1].Trim();
+                if (tail.Length >= 1)
+                {
+                    char hc = char.ToLowerInvariant(tail[0]);
+                    if (hc == 'b' || hc == 'c' || hc == 'd' || hc == 'e')
+                    {
+                        target.ShoeHeightCode = hc.ToString();
+                        string flags = tail.Substring(1).ToUpperInvariant();
+                        if (def.UsesLongerShoeOption) target.LongerShoe = flags.IndexOf('L') >= 0;
+                        if (def.UsesReinfPadOption) target.IncludeReinfPad = flags.IndexOf('P') >= 0;
+                        serialIdx = parts.Length - 2;
+                    }
+                }
+            }
+            else if (tpl.EndsWith("-{Pad}", StringComparison.OrdinalIgnoreCase) && parts.Length >= 3 &&
+                     string.Equals(parts[parts.Length - 1], "P", StringComparison.OrdinalIgnoreCase))
+            {
+                if (def.UsesReinfPadOption) target.IncludeReinfPad = true;
+                serialIdx = parts.Length - 2;
+            }
+
+            // 4. SerialNo (+ optional MaterialCode/Pad suffix, e.g. "001K", "003", "002KP") and AreaNo
+            if (serialIdx >= 1 && serialIdx < parts.Length)
+            {
+                string serTok = parts[serialIdx].Trim();
+                if (def.UsesReinfPadOption && serTok.Length > 1 &&
+                    (serTok.EndsWith("P", StringComparison.OrdinalIgnoreCase)) &&
+                    tpl.IndexOf("{Serial}{Matl}{Pad}", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    target.IncludeReinfPad = true;
+                    serTok = serTok.Substring(0, serTok.Length - 1);
+                }
+
+                if (def.UsesMaterialCode && serTok.Length > 1 && char.IsLetter(serTok[serTok.Length - 1]))
+                {
+                    char mc = char.ToUpperInvariant(serTok[serTok.Length - 1]);
+                    if ("KYWXZLNO".IndexOf(mc) >= 0)
+                    {
+                        target.MaterialCode = mc.ToString();
+                        serTok = serTok.Substring(0, serTok.Length - 1);
+                    }
+                }
+
+                if (serTok.Length > 0)
+                    target.SerialNo = serTok;
+
+                int areaIdx = serialIdx - 1;
+                if (areaIdx >= 1)
+                    target.AreaNo = parts[areaIdx].Trim();
+            }
+        }
     }
 }

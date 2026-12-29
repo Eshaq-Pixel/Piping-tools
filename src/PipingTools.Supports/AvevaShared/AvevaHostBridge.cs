@@ -23,16 +23,29 @@ namespace VfrPipeSupport.Aveva
     /// Features: live CurrentElementChanged auto-sync, type-safe PML2 bore/OD/direction reader,
     /// native EDG 3D point-on-pipe interactive picker, live 3D Aid crosshair preview, and last-support nudge.
     /// </summary>
-    public class AvevaHostBridge : IHostBridge
+    public class AvevaHostBridge : IHostBridge, ISupportEditHost
     {
         private bool _liveTrackingEnabled;
         private bool _isInternalBusy;
+        private bool _pendingEditSupportPick;
+        private StandardSupportRepository _pendingEditRepo;
         private string _lastCreatedStruRef = "";
         private string _lastCreatedAttaRef = "";
         private Vector3D _lastCreatedPivot = new Vector3D(0, 0, 0);
         private string _lastTrackedRef = "";
 
         public event Action<PipeContext, string> ActivePipeChanged;
+        public event Action<SupportBuildRequest, string> ExistingSupportLoadedForEdit;
+
+        public string LastCreatedSupportRef
+        {
+            get { return _lastCreatedStruRef; }
+        }
+
+        public string LastCreatedAttaRef
+        {
+            get { return _lastCreatedAttaRef; }
+        }
 
         public string HostName
         {
@@ -529,12 +542,16 @@ namespace VfrPipeSupport.Aveva
         /// </summary>
         public void StartInteractive3DPointPick(out string statusMessage)
         {
+            _pendingEditSupportPick = false;
             try
             {
                 string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_pick3d.mac");
                 var sb = new StringBuilder();
                 sb.AppendLine("ONERROR CONTINUE");
                 sb.AppendLine("!!edgCntrl.remove('vfrSupportPickPos')");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendLine("!!edgCntrl.remove('vfrSupportPickEdit')");
                 sb.AppendLine("HANDLE ANY");
                 sb.AppendLine("ENDHANDLE");
                 sb.AppendLine("!packet = object EDGPACKET()");
@@ -569,6 +586,25 @@ namespace VfrPipeSupport.Aveva
         public void HandlePickedPointFile(string dataFilePath)
         {
             if (string.IsNullOrEmpty(dataFilePath) || !File.Exists(dataFilePath)) return;
+
+            if (_pendingEditSupportPick)
+            {
+                _pendingEditSupportPick = false;
+                var dict = ParseKeyValues(File.ReadAllLines(dataFilePath));
+                string pickedRef = Get(dict, "REF");
+                if (string.IsNullOrEmpty(pickedRef)) pickedRef = Get(dict, "NAME");
+
+                string editMsg;
+                SupportBuildRequest editReq = ReadSupportFromTargetElement(
+                    pickedRef,
+                    _pendingEditRepo ?? new StandardSupportRepository(),
+                    true,
+                    out editMsg);
+                if (ExistingSupportLoadedForEdit != null)
+                    ExistingSupportLoadedForEdit(editReq, editMsg);
+                return;
+            }
+
             string msg;
             PipeContext ctx = ParsePipeContextFromFile(dataFilePath, out msg);
             if (ctx != null)
@@ -576,6 +612,678 @@ namespace VfrPipeSupport.Aveva
                 msg = "3D PICKED: " + msg;
                 if (ActivePipeChanged != null)
                     ActivePipeChanged(ctx, msg);
+            }
+        }
+
+        public SupportBuildRequest TryReadSelectedSupportForEdit(StandardSupportRepository repo, out string statusMessage)
+        {
+            return ReadSupportFromTargetElement("", repo ?? new StandardSupportRepository(), false, out statusMessage);
+        }
+
+        public void StartInteractiveSupportEditPick(StandardSupportRepository repo, out string statusMessage)
+        {
+            _pendingEditRepo = repo ?? new StandardSupportRepository();
+            _pendingEditSupportPick = true;
+            try
+            {
+                string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_pick_edit.mac");
+                var sb = new StringBuilder();
+                sb.AppendLine("ONERROR CONTINUE");
+                sb.AppendLine("!!edgCntrl.remove('vfrSupportPickPos')");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendLine("!!edgCntrl.remove('vfrSupportPickEdit')");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendLine("!packet = object EDGPACKET()");
+                sb.AppendLine("!packet.definePosition('VFR Support EDIT: Click ANY part of an existing Support in 3D View (ESC to cancel)')");
+                sb.AppendLine("!packet.description = 'vfrSupportPickEdit'");
+                sb.AppendLine("!packet.priority = 2");
+                sb.AppendLine("!packet.remove = true");
+                sb.AppendLine("!packet.action = '!!vfrsupportpickcb(!this.return[1])'");
+                sb.AppendLine("!!edgCntrl.add(!packet)");
+
+                _isInternalBusy = true;
+                try
+                {
+                    File.WriteAllText(macPath, sb.ToString(), Encoding.ASCII);
+                    RunMacroFile(macPath);
+                }
+                finally
+                {
+                    _isInternalBusy = false;
+                }
+                statusMessage = "3D Support Edit Pick ACTIVE in " + HostName + " — click ANY part of a placed Support in the 3D viewport!";
+            }
+            catch (Exception ex)
+            {
+                _pendingEditSupportPick = false;
+                statusMessage = "Could not start 3D support edit pick: " + ex.Message;
+            }
+        }
+
+        public void CancelSupportEditPick()
+        {
+            _pendingEditSupportPick = false;
+            try
+            {
+                _isInternalBusy = true;
+                try
+                {
+                    Command cmd = Command.CreateCommand("!!edgCntrl.remove('vfrSupportPickEdit')");
+                    cmd.RunInPdms();
+                }
+                finally
+                {
+                    _isInternalBusy = false;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private SupportBuildRequest ReadSupportFromTargetElement(
+            string targetNavExpr,
+            StandardSupportRepository repo,
+            bool selectFoundStruInPdms,
+            out string statusMessage)
+        {
+            statusMessage = "";
+            try
+            {
+                string outPath = Path.Combine(Path.GetTempPath(), "vfr_ps_edit_read.txt");
+                string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_edit_read.mac");
+                if (File.Exists(outPath)) File.Delete(outPath);
+                string pmlOut = outPath.Replace("\\", "/");
+
+                var sb = new StringBuilder();
+                sb.AppendLine("ONERROR CONTINUE");
+                sb.AppendLine("!savedCe = !!CE");
+                sb.AppendLine("!out = object ARRAY()");
+                if (!string.IsNullOrEmpty(targetNavExpr))
+                {
+                    sb.AppendFormat("{0}\r\n", targetNavExpr.Trim());
+                    sb.AppendLine("HANDLE ANY");
+                    sb.AppendLine("ENDHANDLE");
+                }
+                sb.AppendLine("!startEl = !!CE");
+                sb.AppendLine("!cur = !startEl");
+                sb.AppendLine("!foundStru = FALSE");
+                sb.AppendLine("!struEl = !startEl");
+                sb.AppendLine("!attaRefFromClick = ''");
+                sb.AppendLine("!attaStex = ''");
+                sb.AppendLine("IF (!cur.type EQ 'ATTA') THEN");
+                sb.AppendLine("  !attaRefFromClick = !cur.ref.string()");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !attaStex = !cur.stex");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    !attaStex = ''");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("ENDIF");
+
+                // Climb owner hierarchy (VERT -> LOOP -> EXTR -> SUBS -> STRU, or SCTN -> FRMW -> STRU)
+                sb.AppendLine("DO !step FROM 1 TO 8");
+                sb.AppendLine("  !ct = ''");
+                sb.AppendLine("  !ct = !cur.type");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    BREAK");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  IF (!ct EQ 'STRU') THEN");
+                sb.AppendLine("    !struEl = !cur");
+                sb.AppendLine("    !foundStru = TRUE");
+                sb.AppendLine("    BREAK");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("  IF (!ct EQ 'ZONE' OR !ct EQ 'SITE' OR !ct EQ 'WORL') THEN");
+                sb.AppendLine("    BREAK");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("  !cur = !cur.owner");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    BREAK");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("ENDDO");
+
+                // If user clicked the Isodraft ATTA on the pipe, jump to matching '/<STEX>' STRU
+                sb.AppendLine("IF (NOT !foundStru AND !attaStex.length() GT 1) THEN");
+                sb.AppendLine("  !candStruName = '/' + !attaStex");
+                sb.AppendLine("  $!candStruName");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("  ELSEHANDLE NONE");
+                sb.AppendLine("    IF (!!CE.type EQ 'STRU') THEN");
+                sb.AppendLine("      !struEl = !!CE");
+                sb.AppendLine("      !foundStru = TRUE");
+                sb.AppendLine("    ENDIF");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("ENDIF");
+
+                sb.AppendLine("IF (!foundStru) THEN");
+                sb.AppendLine("  $!struEl");
+                sb.AppendLine("  !sPurp = ''");
+                sb.AppendLine("  !sPurp = !struEl.purpose.string().upcase()");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !sDesc = ''");
+                sb.AppendLine("  !sDesc = !struEl.description");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("  ENDHANDLE");
+
+                sb.AppendLine("  VAR !frms COLLECT ALL FRMW FOR CE");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    !frms = object ARRAY()");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !fDesc = ''");
+                sb.AppendLine("  DO !fm VALUES !frms");
+                sb.AppendLine("    !fd = !fm.dbref().description");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      !fd = ''");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    IF (!fd.match('VFR1|') GT 0) THEN");
+                sb.AppendLine("      !fDesc = !fd");
+                sb.AppendLine("    ENDIF");
+                sb.AppendLine("  ENDDO");
+
+                sb.AppendLine("  VAR !subsList COLLECT ALL SUBS FOR CE");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    !subsList = object ARRAY()");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !subDesc = ''");
+                sb.AppendLine("  DO !sbEl VALUES !subsList");
+                sb.AppendLine("    !sd = !sbEl.dbref().description");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      !sd = ''");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    IF (!sd.match('VFR2|') GT 0) THEN");
+                sb.AppendLine("      !subDesc = !sd");
+                sb.AppendLine("    ENDIF");
+                sb.AppendLine("  ENDDO");
+
+                sb.AppendLine("  IF (!sPurp NEQ 'SUPP' AND !sDesc.match('|') EQ 0 AND !fDesc.length() EQ 0) THEN");
+                sb.AppendLine("    !foundStru = FALSE");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("ENDIF");
+
+                sb.AppendLine("IF (!foundStru) THEN");
+                sb.AppendLine("  $!struEl");
+                sb.AppendLine("  !out.append('FOUND=TRUE')");
+                sb.AppendLine("  !sRefStr = ''");
+                sb.AppendLine("  !sRefStr = !struEl.ref.string()");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !out.append('STRU_REF=' + !sRefStr)");
+                sb.AppendLine("  !out.append('STRU_NAME=' + !struEl.name)");
+                sb.AppendLine("  !zName = ''");
+                sb.AppendLine("  !zName = !struEl.owner.name");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !out.append('ZONE=' + !zName)");
+                sb.AppendLine("  !out.append('STRU_DESC=' + !sDesc)");
+                sb.AppendLine("  !out.append('FRM_DESC=' + !fDesc)");
+                sb.AppendLine("  !out.append('SUB_DESC=' + !subDesc)");
+                sb.AppendLine("  !out.append('ATTA_REF=' + !attaRefFromClick)");
+
+                sb.AppendLine("  !sPos = object POSITION()");
+                sb.AppendLine("  !hasXf = FALSE");
+                sb.AppendLine("  !sPos = !struEl.position.wrt(WORLD)");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("  ELSEHANDLE NONE");
+                sb.AppendLine("    !hasXf = TRUE");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !out.append('HAS_XF=' + !hasXf.string())");
+                sb.AppendLine("  !out.append('SE=' + !sPos.east.string())");
+                sb.AppendLine("  !out.append('SN=' + !sPos.north.string())");
+                sb.AppendLine("  !out.append('SU=' + !sPos.up.string())");
+
+                sb.AppendLine("  !xDir = object DIRECTION('E')");
+                sb.AppendLine("  !xDir = !struEl.orientation.xdir().wrt(WORLD)");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !out.append('SXE=' + !xDir.east.string())");
+                sb.AppendLine("  !out.append('SXN=' + !xDir.north.string())");
+                sb.AppendLine("  !out.append('SXU=' + !xDir.up.string())");
+
+                // Emit vertical Z samples of child primitives for legacy support HeightH recovery
+                sb.AppendLine("  IF (!fDesc.length() EQ 0) THEN");
+                sb.AppendLine("    VAR !pBoxes COLLECT ALL BOX FOR CE");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      !pBoxes = object ARRAY()");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    DO !pb VALUES !pBoxes");
+                sb.AppendLine("      !bd = !pb.dbref()");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("        SKIP");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("      !bp = !bd.position.wrt(WORLD)");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("        SKIP");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("      !out.append('BOXU~' + !bp.up.string() + '~' + !bd.zlen.string())");
+                sb.AppendLine("    ENDDO");
+
+                sb.AppendLine("    VAR !pCyls COLLECT ALL CYLI FOR CE");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      !pCyls = object ARRAY()");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    DO !pc VALUES !pCyls");
+                sb.AppendLine("      !cd = !pc.dbref()");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("        SKIP");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("      !cp = !cd.position.wrt(WORLD)");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("        SKIP");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("      !out.append('CYLU~' + !cp.up.string() + '~' + !cd.height.string())");
+                sb.AppendLine("    ENDDO");
+
+                sb.AppendLine("    VAR !pSecs COLLECT ALL SCTN FOR CE");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      !pSecs = object ARRAY()");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    DO !ps VALUES !pSecs");
+                sb.AppendLine("      !sd2 = !ps.dbref()");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("        SKIP");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("      !ps1 = !sd2.poss.wrt(WORLD)");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("        SKIP");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("      !ps2 = !sd2.pose.wrt(WORLD)");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("        SKIP");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("      !out.append('SECU~' + !ps1.up.string() + '~' + !ps2.up.string())");
+                sb.AppendLine("    ENDDO");
+
+                sb.AppendLine("    VAR !pExts COLLECT ALL EXTR FOR CE");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      !pExts = object ARRAY()");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    DO !pe VALUES !pExts");
+                sb.AppendLine("      !ed = !pe.dbref()");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("        SKIP");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("      !ep = !ed.position.wrt(WORLD)");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("        SKIP");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("      !ez = !ed.orientation.zdir().wrt(WORLD)");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("        !ez = object DIRECTION('U')");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("      !out.append('EXTU~' + !ep.up.string() + '~' + !ed.height.string() + '~' + !ez.up.string())");
+                sb.AppendLine("    ENDDO");
+                sb.AppendLine("  ENDIF");
+
+                if (!selectFoundStruInPdms)
+                {
+                    sb.AppendLine("  $!savedCe");
+                    sb.AppendLine("  HANDLE ANY");
+                    sb.AppendLine("  ENDHANDLE");
+                }
+                sb.AppendLine("ELSE");
+                sb.AppendLine("  !out.append('FOUND=FALSE')");
+                sb.AppendLine("  !out.append('START_TYPE=' + !startEl.type)");
+                sb.AppendLine("  !out.append('START_NAME=' + !startEl.name)");
+                sb.AppendLine("  $!savedCe");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("ENDIF");
+
+                sb.AppendFormat("!f = object FILE('{0}')\r\n", pmlOut);
+                sb.AppendLine("!f.writefile('OVERWRITE', !out)");
+
+                _isInternalBusy = true;
+                try
+                {
+                    File.WriteAllText(macPath, sb.ToString(), Encoding.ASCII);
+                    RunMacroFile(macPath);
+                }
+                finally
+                {
+                    _isInternalBusy = false;
+                }
+
+                if (!File.Exists(outPath))
+                {
+                    statusMessage = "Could not query selected element from " + HostName + ".";
+                    return null;
+                }
+
+                string[] rawLines = File.ReadAllLines(outPath);
+                var dict = ParseKeyValues(rawLines);
+                if (!string.Equals(Get(dict, "FOUND"), "TRUE", StringComparison.OrdinalIgnoreCase))
+                {
+                    statusMessage = string.Format("Selected element [{0}] {1} is not a VFR Pipe Support.",
+                        Get(dict, "START_TYPE"), Get(dict, "START_NAME"));
+                    return null;
+                }
+
+                string struRef = Get(dict, "STRU_REF");
+                string struName = Get(dict, "STRU_NAME");
+                string zoneName = Get(dict, "ZONE");
+                string struDesc = Get(dict, "STRU_DESC");
+                string frmDesc = Get(dict, "FRM_DESC");
+                string subDesc = Get(dict, "SUB_DESC");
+                string attaRef = Get(dict, "ATTA_REF");
+                bool hasXf = string.Equals(Get(dict, "HAS_XF"), "TRUE", StringComparison.OrdinalIgnoreCase);
+
+                Vector3D liveStruPos = new Vector3D(
+                    ParseDouble(Get(dict, "SE"), 0),
+                    ParseDouble(Get(dict, "SN"), 0),
+                    ParseDouble(Get(dict, "SU"), 3000));
+                Vector3D liveStruAxisX = new Vector3D(
+                    ParseDouble(Get(dict, "SXE"), 1),
+                    ParseDouble(Get(dict, "SXN"), 0),
+                    ParseDouble(Get(dict, "SXU"), 0));
+
+                double? minPrimU = null;
+                double? maxPrimU = null;
+                Action<double> includeU = uVal =>
+                {
+                    if (!minPrimU.HasValue || uVal < minPrimU.Value) minPrimU = uVal;
+                    if (!maxPrimU.HasValue || uVal > maxPrimU.Value) maxPrimU = uVal;
+                };
+                foreach (string rl in rawLines)
+                {
+                    if (rl.StartsWith("BOXU~") || rl.StartsWith("CYLU~"))
+                    {
+                        string[] tk = rl.Split('~');
+                        if (tk.Length >= 3)
+                        {
+                            double cu = ParseDouble(tk[1], 0);
+                            double hz = Math.Abs(ParseDouble(tk[2], 0)) * 0.5;
+                            includeU(cu - hz);
+                            includeU(cu + hz);
+                        }
+                    }
+                    else if (rl.StartsWith("SECU~"))
+                    {
+                        string[] tk = rl.Split('~');
+                        if (tk.Length >= 3)
+                        {
+                            includeU(ParseDouble(tk[1], 0));
+                            includeU(ParseDouble(tk[2], 0));
+                        }
+                    }
+                    else if (rl.StartsWith("EXTU~"))
+                    {
+                        string[] tk = rl.Split('~');
+                        if (tk.Length >= 4)
+                        {
+                            double u0 = ParseDouble(tk[1], 0);
+                            double h = ParseDouble(tk[2], 0);
+                            double dz = ParseDouble(tk[3], 0);
+                            includeU(u0);
+                            includeU(u0 + h * dz);
+                        }
+                    }
+                }
+
+                // For legacy supports without VFR2 metadata, resolve exact host pipe centerline & ATTA from pipe name in STRU.DESC
+                Vector3D? legacyPipePos = null;
+                Vector3D? legacyPipeDir = null;
+                string legacyPipeRef = "";
+                double? legacyInsu = null;
+
+                bool hasVfr2 = !string.IsNullOrEmpty(subDesc) && subDesc.StartsWith("VFR2|", StringComparison.OrdinalIgnoreCase);
+                if (!hasVfr2 && !string.IsNullOrEmpty(struDesc) && struDesc.IndexOf('|') >= 0)
+                {
+                    string[] dp = struDesc.Split('|');
+                    string legTag = dp.Length >= 1 ? dp[0].Trim() : struName.TrimStart('/');
+                    string legPipeName = dp.Length >= 4 ? dp[3].Trim() : "";
+                    if (!string.IsNullOrEmpty(legPipeName) && legPipeName.StartsWith("/"))
+                    {
+                        string foundAtta;
+                        QueryLegacyHostPipeGeometry(legPipeName, legTag, liveStruPos,
+                            out foundAtta, out legacyPipePos, out legacyPipeDir, out legacyPipeRef, out legacyInsu);
+                        if (string.IsNullOrEmpty(attaRef) && !string.IsNullOrEmpty(foundAtta))
+                            attaRef = foundAtta;
+                    }
+                }
+
+                SupportBuildRequest req = PdmsCommandGenerator.ReconstructRequestFromPdmsData(
+                    repo,
+                    struRef,
+                    struName,
+                    zoneName,
+                    struDesc,
+                    frmDesc,
+                    subDesc,
+                    liveStruPos,
+                    liveStruAxisX,
+                    hasXf,
+                    attaRef,
+                    legacyPipePos,
+                    legacyPipeDir,
+                    legacyPipeRef,
+                    legacyInsu,
+                    minPrimU,
+                    maxPrimU);
+
+                if (req == null)
+                {
+                    statusMessage = "Could not recognize VFR standard code on STRU " + struName + ".";
+                    return null;
+                }
+
+                _lastCreatedStruRef = req.ReplaceExistingStruRef;
+                _lastCreatedAttaRef = req.ReplaceExistingAttaRef;
+                _lastCreatedPivot = req.Pipe.Position;
+
+                statusMessage = string.Format(CultureInfo.InvariantCulture,
+                    "EDIT MODE: Loaded existing support [{0}] ({1}, H={2:0}mm) on {3} (NPS {4}). Modify parameters and click 'Update Support in Model'.",
+                    req.ReplaceExistingTag, req.Standard.Code, req.HeightH, req.Pipe.PipeName, req.Pipe.NpsSize);
+                return req;
+            }
+            catch (Exception ex)
+            {
+                statusMessage = "Error reading existing support: " + ex.Message;
+                return null;
+            }
+        }
+
+        private void QueryLegacyHostPipeGeometry(
+            string pipeName,
+            string supportTag,
+            Vector3D struCenter,
+            out string foundAttaRef,
+            out Vector3D? bestPipePos,
+            out Vector3D? bestPipeDir,
+            out string pipeRefNo,
+            out double? pipeInsuMm)
+        {
+            foundAttaRef = "";
+            bestPipePos = null;
+            bestPipeDir = null;
+            pipeRefNo = "";
+            pipeInsuMm = null;
+
+            try
+            {
+                string outPath = Path.Combine(Path.GetTempPath(), "vfr_ps_leg_pipe.txt");
+                string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_leg_pipe.mac");
+                if (File.Exists(outPath)) File.Delete(outPath);
+                string pmlOut = outPath.Replace("\\", "/");
+                string safeTag = (supportTag ?? "").Replace("'", "''");
+
+                var sb = new StringBuilder();
+                sb.AppendLine("ONERROR CONTINUE");
+                sb.AppendLine("!savedCe = !!CE");
+                sb.AppendLine("!out = object ARRAY()");
+                sb.AppendFormat("{0}\r\n", pipeName.Trim());
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("  !out.append('OK=FALSE')");
+                sb.AppendLine("ELSEHANDLE NONE");
+                sb.AppendLine("  !pEl = !!CE");
+                sb.AppendLine("  !out.append('OK=TRUE')");
+                sb.AppendLine("  !bRef = !pEl");
+                sb.AppendLine("  IF (!pEl.type EQ 'PIPE') THEN");
+                sb.AppendLine("    !bRef = !pEl.members[1]");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      !bRef = !pEl");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("  !out.append('PREF=' + !bRef.ref.string())");
+                sb.AppendLine("  !itxStr = '0'");
+                sb.AppendLine("  !itxStr = !bRef.itx.string()");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    !itxStr = '0'");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !out.append('INSU=' + !itxStr)");
+
+                // 1. Check for exact Isodraft ATTA matching supportTag
+                sb.AppendLine("  VAR !attas COLLECT ALL ATTA FOR CE");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    !attas = object ARRAY()");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  DO !at VALUES !attas");
+                sb.AppendLine("    !ad = !at.dbref()");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      SKIP");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    !st = ''");
+                sb.AppendLine("    !st = !ad.stex");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendFormat("    IF (!st EQ '{0}') THEN\r\n", safeTag);
+                sb.AppendLine("      !ap = !ad.position.wrt(WORLD)");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("        SKIP");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("      !adir = !ad.pdir[2].wrt(WORLD)");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("        !adir = !ad.ldir.wrt(WORLD)");
+                sb.AppendLine("        HANDLE ANY");
+                sb.AppendLine("          !adir = !ad.owner.hdir.wrt(WORLD)");
+                sb.AppendLine("          HANDLE ANY");
+                sb.AppendLine("            !adir = object DIRECTION('E')");
+                sb.AppendLine("          ENDHANDLE");
+                sb.AppendLine("        ENDHANDLE");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("      !out.append('AREF=' + !ad.ref.string())");
+                sb.AppendLine("      !out.append('AE=' + !ap.east.string())");
+                sb.AppendLine("      !out.append('AN=' + !ap.north.string())");
+                sb.AppendLine("      !out.append('AU=' + !ap.up.string())");
+                sb.AppendLine("      !out.append('ADE=' + !adir.east.string())");
+                sb.AppendLine("      !out.append('ADN=' + !adir.north.string())");
+                sb.AppendLine("      !out.append('ADU=' + !adir.up.string())");
+                sb.AppendLine("      !out.append('ABRAN=' + !ad.owner.ref.string())");
+                sb.AppendLine("    ENDIF");
+                sb.AppendLine("  ENDDO");
+
+                // 2. Also emit branch centerline segments as fallback when no ATTA exists
+                sb.AppendLine("  VAR !brans COLLECT ALL BRAN FOR CE");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    !brans = object ARRAY()");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  IF (!pEl.type EQ 'BRAN') THEN");
+                sb.AppendLine("    !brans.append(!pEl)");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("  DO !br VALUES !brans");
+                sb.AppendLine("    !bd = !br.dbref()");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      !bd = !br");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    !hp = !bd.hpos.wrt(WORLD)");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      SKIP");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    !tp = !bd.tpos.wrt(WORLD)");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      SKIP");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    !prevP = !hp");
+                sb.AppendLine("    !mems = !bd.members");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      !mems = object ARRAY()");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    DO !mm VALUES !mems");
+                sb.AppendLine("      !mp = !mm.position.wrt(WORLD)");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("        SKIP");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("      !out.append('SEG~' + !bd.ref.string() + '~' + !prevP.east.string() + '~' + !prevP.north.string() + '~' + !prevP.up.string() + '~' + !mp.east.string() + '~' + !mp.north.string() + '~' + !mp.up.string())");
+                sb.AppendLine("      !prevP = !mp");
+                sb.AppendLine("    ENDDO");
+                sb.AppendLine("    !out.append('SEG~' + !bd.ref.string() + '~' + !prevP.east.string() + '~' + !prevP.north.string() + '~' + !prevP.up.string() + '~' + !tp.east.string() + '~' + !tp.north.string() + '~' + !tp.up.string())");
+                sb.AppendLine("  ENDDO");
+                sb.AppendLine("ENDHANDLE");
+
+                sb.AppendLine("$!savedCe");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendFormat("!f = object FILE('{0}')\r\n", pmlOut);
+                sb.AppendLine("!f.writefile('OVERWRITE', !out)");
+
+                _isInternalBusy = true;
+                try
+                {
+                    File.WriteAllText(macPath, sb.ToString(), Encoding.ASCII);
+                    RunMacroFile(macPath);
+                }
+                finally
+                {
+                    _isInternalBusy = false;
+                }
+
+                if (!File.Exists(outPath)) return;
+                string[] lines = File.ReadAllLines(outPath);
+                var d = ParseKeyValues(lines);
+                if (!string.Equals(Get(d, "OK"), "TRUE", StringComparison.OrdinalIgnoreCase)) return;
+
+                pipeRefNo = Get(d, "PREF");
+                pipeInsuMm = Math.Max(0.0, ParseDouble(Get(d, "INSU"), 0.0));
+
+                string aRef = Get(d, "AREF");
+                if (!string.IsNullOrEmpty(aRef))
+                {
+                    foundAttaRef = aRef;
+                    bestPipePos = new Vector3D(
+                        ParseDouble(Get(d, "AE"), struCenter.X),
+                        ParseDouble(Get(d, "AN"), struCenter.Y),
+                        ParseDouble(Get(d, "AU"), struCenter.Z));
+                    Vector3D ad = new Vector3D(
+                        ParseDouble(Get(d, "ADE"), 1),
+                        ParseDouble(Get(d, "ADN"), 0),
+                        ParseDouble(Get(d, "ADU"), 0));
+                    if (ad.Length > 1e-6) bestPipeDir = ad.Normalize();
+                    string ab = Get(d, "ABRAN");
+                    if (!string.IsNullOrEmpty(ab)) pipeRefNo = ab;
+                    return;
+                }
+
+                // Fallback: project struCenter onto nearest 3D branch centerline segment
+                double bestDist = double.MaxValue;
+                foreach (string rl in lines)
+                {
+                    if (!rl.StartsWith("SEG~")) continue;
+                    string[] tk = rl.Split('~');
+                    if (tk.Length < 8) continue;
+                    Vector3D p0 = new Vector3D(ParseDouble(tk[2], 0), ParseDouble(tk[3], 0), ParseDouble(tk[4], 0));
+                    Vector3D p1 = new Vector3D(ParseDouble(tk[5], 0), ParseDouble(tk[6], 0), ParseDouble(tk[7], 0));
+                    Vector3D seg = p1 - p0;
+                    double segLen = seg.Length;
+                    if (segLen < 1.0) continue;
+                    Vector3D segDir = seg * (1.0 / segLen);
+                    double t = Vector3D.Dot(struCenter - p0, segDir);
+                    if (t < 0.0) t = 0.0;
+                    else if (t > segLen) t = segLen;
+                    Vector3D proj = p0 + (segDir * t);
+                    double dist = (struCenter - proj).Length;
+                    if (dist < bestDist)
+                    {
+                        bestDist = dist;
+                        bestPipePos = proj;
+                        bestPipeDir = segDir;
+                        if (!string.IsNullOrEmpty(tk[1])) pipeRefNo = tk[1];
+                    }
+                }
+            }
+            catch
+            {
             }
         }
 
@@ -1213,14 +1921,22 @@ namespace VfrPipeSupport.Aveva
                 if (File.Exists(lastRefPath)) File.Delete(lastRefPath);
                 string pmlRefPath = lastRefPath.Replace("\\", "/");
 
-                // Append lightweight capture of created STRU ref + clear preview Aid marker
+                _lastCreatedAttaRef = "";
                 var fullScript = new StringBuilder(script ?? "");
                 fullScript.AppendLine();
                 fullScript.AppendLine("AID CLEAR ALL 9876");
                 fullScript.AppendLine("HANDLE ANY");
                 fullScript.AppendLine("ENDHANDLE");
                 fullScript.AppendLine("!vfrRefArr = object ARRAY()");
-                fullScript.AppendLine("!vfrRefArr.append('STRU=' + !newStruRef.string())");
+                fullScript.AppendLine("!vfrStruOut = ''");
+                fullScript.AppendLine("!vfrStruOut = !newStruRef.ref.string()");
+                fullScript.AppendLine("HANDLE ANY");
+                fullScript.AppendLine("  !vfrStruOut = !newStruRef.string()");
+                fullScript.AppendLine("  HANDLE ANY");
+                fullScript.AppendLine("  ENDHANDLE");
+                fullScript.AppendLine("ENDHANDLE");
+                fullScript.AppendLine("!vfrRefArr.append('STRU=' + !vfrStruOut)");
+                fullScript.AppendLine("!vfrRefArr.append('ATTA=' + !newAttaRefStr)");
                 fullScript.AppendLine("HANDLE ANY");
                 fullScript.AppendLine("ENDHANDLE");
                 fullScript.AppendFormat("!vfrRefFile = object FILE('{0}')\r\n", pmlRefPath);
@@ -1245,6 +1961,8 @@ namespace VfrPipeSupport.Aveva
                     var d = ParseKeyValues(File.ReadAllLines(lastRefPath));
                     string sr = Get(d, "STRU");
                     if (!string.IsNullOrEmpty(sr)) _lastCreatedStruRef = sr;
+                    string ar = Get(d, "ATTA");
+                    if (!string.IsNullOrEmpty(ar)) _lastCreatedAttaRef = ar;
                 }
 
                 statusMessage = ok

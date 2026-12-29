@@ -27,6 +27,7 @@ namespace PipingTools.Tests
             VerifyIsometricPcfAndPdf();
             VerifyDuctAndPipeHydraulics();
             VerifyDuctAndPipe3DStress();
+            VerifyPdmsPlacedSupportEditAndReplacement();
 
             Console.WriteLine();
             Console.WriteLine("======================================================================");
@@ -244,6 +245,125 @@ namespace PipingTools.Tests
                 "Placed VFR Guide GS6B automatically maps to CAESAR II GuideXY restraint");
             Assert(mappedStress.Nodes.Any(n => n.Support == PipeSupportType.SpringHanger && n.SupportFamilyName == "S1-8-200-002"),
                 "Placed VFR Spring S1 automatically maps to CAESAR II SpringHanger restraint");
+        }
+
+        private static void VerifyPdmsPlacedSupportEditAndReplacement()
+        {
+            Console.WriteLine("\n--- [Suite 5] Verifying PDMS / E3D Placed Support Editing, VFR1/VFR2 Roundtrip & Legacy Reconstruction ---");
+
+            var repo = new VfrPipeSupport.Core.Data.StandardSupportRepository();
+            var builder = new VfrPipeSupport.Core.Engine.SupportGeometryBuilder(repo);
+            var cfg = new VfrPipeSupport.Core.Models.SupportConfig();
+
+            // 1. Lossless VFR1 / VFR2 Metadata Roundtrip (including all manual overrides, RollDeg, RotationDeg, and PDMS 120-char DESC cap)
+            var origReq = new VfrPipeSupport.Core.Models.SupportBuildRequest
+            {
+                Standard = repo.GetByCode("GS1"),
+                Pipe = new VfrPipeSupport.Core.Models.PipeContext
+                {
+                    RefNo = "=16384/2205",
+                    PipeName = "/8\"-P-2040-CS300",
+                    NpsSize = "8\"",
+                    NominalBoreMm = 200,
+                    PipeOdMm = 219.1,
+                    InsulationThicknessMm = 65.0,
+                    Position = new VfrPipeSupport.Core.Models.Vector3D(12450.5, -8320.2, 4650.0),
+                    Direction = new VfrPipeSupport.Core.Models.Vector3D(0.7071, 0.7071, 0.0).Normalize(),
+                    MaterialCode = "X"
+                },
+                TargetZone = "/ZONE-SUPPORTS-AREA2",
+                AreaNo = "204",
+                SerialNo = "019",
+                SubType = "A",
+                MaterialCode = "X",
+                ShoeHeightCode = "c",
+                LongerShoe = true,
+                IncludeReinfPad = true,
+                CreateAttaForIsodraft = true,
+                HeightH = 150.0,
+                SpanA = 850.0,
+                OffsetB = 260.0,
+                RotationDeg = 0.0,
+                RollDeg = 15.0,
+                OverrideMemberSize = "A7",
+                OverrideLengthL = 500.0,
+                OverrideWidthB = 240.0,
+                OverrideThicknessT = 12.0,
+                OverrideClearanceMm = 4.5
+            };
+
+            var origRes = builder.Build(origReq, cfg, false);
+            var geomCenter = VfrPipeSupport.Core.Engine.PdmsCommandGenerator.ComputeGeometricCenter(origRes.Elements, origReq.Pipe.Position);
+            string vfr1 = VfrPipeSupport.Core.Engine.PdmsCommandGenerator.FormatVfr1Metadata(origReq);
+            string vfr2 = VfrPipeSupport.Core.Engine.PdmsCommandGenerator.FormatVfr2Metadata(origReq, geomCenter);
+
+            Assert(vfr1.StartsWith("VFR1|") && vfr1.Length <= 118, $"VFR1 FRMW DESC fits strictly inside PDMS 12.1 120-char limit (len={vfr1.Length})");
+            Assert(vfr2.StartsWith("VFR2|") && vfr2.Length <= 118, $"VFR2 SUBS DESC fits strictly inside PDMS 12.1 120-char limit (len={vfr2.Length})");
+            Assert(origRes.GeneratedScript.Contains("VFR1|") && origRes.GeneratedScript.Contains("VFR2|"),
+                "Generated PDMS macro embeds lossless VFR1 and VFR2 edit metadata on FRMW and SUBS");
+
+            var supFrame = VfrPipeSupport.Core.Models.CoordinateFrame.FromPipe(origReq.Pipe, origReq.RotationDeg);
+            string struDesc = $"{origRes.SupportTag} | {origReq.Standard.Code} | NPS {origReq.Pipe.NpsSize} | {origReq.Pipe.PipeName}";
+
+            // Simulate designer nudging the support +300mm along East in PDMS Model Editor before opening Edit!
+            var movedStruCenter = geomCenter + new VfrPipeSupport.Core.Models.Vector3D(300.0, 0.0, 0.0);
+            var loadedReq = VfrPipeSupport.Core.Engine.PdmsCommandGenerator.ReconstructRequestFromPdmsData(
+                repo, "=16384/9001", "/" + origRes.SupportTag, origReq.TargetZone, struDesc, vfr1, vfr2,
+                movedStruCenter, supFrame.AxisX, true, "=16384/9009", null, null, null, null, null, null);
+
+            Assert(loadedReq != null && loadedReq.Standard.Code == "GS1", "ReconstructRequestFromPdmsData recovers StandardCode GS1");
+            Assert(loadedReq.MaterialCode == "X" && loadedReq.ShoeHeightCode == "c" && loadedReq.LongerShoe && loadedReq.IncludeReinfPad,
+                "ReconstructRequestFromPdmsData recovers MaterialCode, ShoeHeightCode, LongerShoe & ReinfPad");
+            Assert(loadedReq.AreaNo == "204" && loadedReq.SerialNo == "019" && loadedReq.TargetZone == "/ZONE-SUPPORTS-AREA2",
+                "ReconstructRequestFromPdmsData recovers TargetZone, AreaNo & SerialNo");
+            Assert(loadedReq.OverrideMemberSize == "A7" && Math.Abs(loadedReq.OverrideLengthL - 500.0) < 0.2 &&
+                   Math.Abs(loadedReq.OverrideClearanceMm - 4.5) < 0.2 && Math.Abs(loadedReq.RollDeg - 15.0) < 0.2,
+                "ReconstructRequestFromPdmsData recovers all manual overrides & RollDeg");
+            Assert(Math.Abs(loadedReq.Pipe.Position.X - (origReq.Pipe.Position.X + 300.0)) < 1.0,
+                "ReconstructRequestFromPdmsData preserves 3D Model Editor nudge delta (+300mm East) applied in PDMS");
+            Assert(loadedReq.Pipe.RefNo == "=16384/2205", "ReconstructRequestFromPdmsData preserves host pipe DBREF");
+
+            // 2. Verify In-Place PDMS Replacement Macro Generation (Edit -> Change Type & Height -> Update Support in Model)
+            loadedReq.Standard = repo.GetByCode("RF7");
+            loadedReq.SubType = "B";
+            loadedReq.HeightH = 920.0;
+            var updatedRes = builder.Build(loadedReq, cfg, false);
+            Assert(updatedRes.GeneratedScript.Contains("=16384/9009") && updatedRes.GeneratedScript.Contains("DELETE ATTA"),
+                "PDMS Edit Update script deletes previous Isodraft ATTA cleanly");
+            Assert(updatedRes.GeneratedScript.Contains("=16384/9001") && updatedRes.GeneratedScript.Contains("REM CE") &&
+                   updatedRes.GeneratedScript.Contains("DELETE STRU"),
+                "PDMS Edit Update script removes from drawlist (REM CE) and deletes previous STRU before creating updated STRU");
+
+            // 3. Verify Legacy Already-Placed PDMS Support Reconstruction (placed BEFORE VFR1/VFR2 existed!)
+            var legGs6 = VfrPipeSupport.Core.Engine.PdmsCommandGenerator.ReconstructRequestFromPdmsData(
+                repo, "=16384/5501", "/GS6A-4-100-003", "/ZONE-PIPE-SUPPORTS",
+                "GS6A-4-100-003 | GS6 | NPS 4\" | /4\"-P-1001", "", "",
+                new VfrPipeSupport.Core.Models.Vector3D(2000, 3000, 4000),
+                new VfrPipeSupport.Core.Models.Vector3D(0, -1, 0), // rotated +90 deg CW from +X pipe
+                true, "=16384/5508",
+                new VfrPipeSupport.Core.Models.Vector3D(2000, 3000, 4057.15),
+                new VfrPipeSupport.Core.Models.Vector3D(1, 0, 0),
+                "=16384/5400", 0.0, 3925.0, 4120.0);
+
+            Assert(legGs6 != null && legGs6.Standard.Code == "GS6" && legGs6.SubType == "A" &&
+                   legGs6.AreaNo == "100" && legGs6.SerialNo == "003",
+                "Legacy PDMS support GS6A-4-100-003 reconstructs Standard, SubType=A, Area=100, Serial=003 from STRU.DESC");
+            Assert(legGs6.Pipe.NpsSize == "4\"" && Math.Abs(legGs6.RotationDeg - 90.0) < 0.5,
+                $"Legacy PDMS support recovers live plan RotationDeg=90° (actual={legGs6.RotationDeg:F1}°)");
+
+            var legRf7 = VfrPipeSupport.Core.Engine.PdmsCommandGenerator.ReconstructRequestFromPdmsData(
+                repo, "=16384/6100", "/RF7-8-300-007", "/ZONE-PIPE-SUPPORTS",
+                "RF7-8-300-007 | RF7 | NPS 8\" | /8\"-P-3002", "", "",
+                new VfrPipeSupport.Core.Models.Vector3D(5000, 1000, 2600),
+                new VfrPipeSupport.Core.Models.Vector3D(1, 0, 0),
+                true, "",
+                new VfrPipeSupport.Core.Models.Vector3D(5000, 1000, 3109.55), // BOP = 3109.55 - 109.55 = 3000.0
+                new VfrPipeSupport.Core.Models.Vector3D(1, 0, 0),
+                "=16384/6050", 0.0, 2250.0, 3000.0); // minPrimU = 2250 -> H = 3000 - 2250 = 750mm!
+
+            Assert(legRf7 != null && legRf7.Standard.Code == "RF7" && legRf7.AreaNo == "300" &&
+                   legRf7.SerialNo == "007" && Math.Abs(legRf7.HeightH - 750.0) < 1.5,
+                $"Legacy standing support RF7-8-300-007 recovers Area=300, Serial=007 & HeightH=750mm from 3D Z-extents (actual={legRf7?.HeightH:F1}mm)");
         }
 
         private static void Assert(bool cond, string msg)

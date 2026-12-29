@@ -27,6 +27,20 @@ namespace VfrPipeSupport.UI
     }
 
     /// <summary>
+    /// Optional interface implemented by live modeless CAD hosts (AVEVA PDMS 12.1 SP4 & AVEVA E3D)
+    /// to select, pick in 3D, load into the 4-View UI, and update previously placed pipe supports in place.
+    /// </summary>
+    public interface ISupportEditHost
+    {
+        event Action<SupportBuildRequest, string> ExistingSupportLoadedForEdit;
+        string LastCreatedSupportRef { get; }
+        string LastCreatedAttaRef { get; }
+        SupportBuildRequest TryReadSelectedSupportForEdit(VfrPipeSupport.Core.Data.StandardSupportRepository repo, out string statusMessage);
+        void StartInteractiveSupportEditPick(VfrPipeSupport.Core.Data.StandardSupportRepository repo, out string statusMessage);
+        void CancelSupportEditPick();
+    }
+
+    /// <summary>
     /// Host bridge implemented by PDMS 12.1 SP4, AVEVA E3D 2.10/3.1, Autodesk Revit 2024/2025, and Standalone Preview runner.
     /// </summary>
     public interface IHostBridge

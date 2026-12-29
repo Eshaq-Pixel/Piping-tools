@@ -96,7 +96,13 @@ namespace VfrPipeSupport.UI
         private Label _lblFooterStatus;
         private MtoReportForm _mtoForm;
         private Button _btnCreateMain;
+        private Button _btnEditSupportTop;
+        private Button _btnEditSupportBottom;
+        private Button _btnExitEditMode;
         private bool _isEditingExistingInstance;
+        private string _editingStruRef = "";
+        private string _editingAttaRef = "";
+        private string _editingOrigTag = "";
 
         public MainSupportForm(IHostBridge host, string configPath)
         {
@@ -146,6 +152,16 @@ namespace VfrPipeSupport.UI
             RefreshZones();
             UpdatePreview();
 
+            // If user launched the plugin in PDMS/E3D while an existing VFR Support STRU/element is selected as CE,
+            // automatically load that support into Edit Mode right away!
+            var editHost = _host as ISupportEditHost;
+            if (editHost != null)
+            {
+                editHost.ExistingSupportLoadedForEdit += OnHostExistingSupportLoaded;
+                if (_host.IsConnected)
+                    TryLoadSelectedSupportFromHost(false);
+            }
+
             // Subscribe to live pipe selection / 3D point pick notifications from PDMS/E3D
             if (_host != null && _host.IsConnected)
             {
@@ -160,6 +176,12 @@ namespace VfrPipeSupport.UI
                 // keep subscriptions intact so the form resumes seamlessly with full state preserved.
                 if (DialogResult == DialogResult.Retry && (_host is IExternalPickHost))
                     return;
+
+                if (editHost != null)
+                {
+                    editHost.CancelSupportEditPick();
+                    editHost.ExistingSupportLoadedForEdit -= OnHostExistingSupportLoaded;
+                }
 
                 if (_host != null)
                 {
@@ -415,7 +437,21 @@ namespace VfrPipeSupport.UI
                 SetStatus(fMsg);
             };
 
+            _btnEditSupportTop = new Button
+            {
+                Text = "✏ Edit Support",
+                Width = 98,
+                Height = 26,
+                BackColor = Color.FromArgb(109, 40, 217),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.2F, FontStyle.Bold),
+                Visible = (_host is ISupportEditHost)
+            };
+            _btnEditSupportTop.Click += OnEditExistingSupportClick;
+
             placeBar.Controls.Add(_btnPick3DPoint);
+            placeBar.Controls.Add(_btnEditSupportTop);
             placeBar.Controls.Add(_chkAutoFollow);
             placeBar.Controls.Add(_chkShow3DAid);
             placeBar.Controls.Add(lblSlide);
@@ -712,7 +748,35 @@ namespace VfrPipeSupport.UI
             };
             btnMto.Click += OnOpenMtoClick;
 
+            _btnEditSupportBottom = new Button
+            {
+                Text = "✏ Edit Support (CE / 3D)",
+                Width = 162,
+                Height = 34,
+                BackColor = Color.FromArgb(109, 40, 217),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.8F, FontStyle.Bold),
+                Visible = (_host is ISupportEditHost)
+            };
+            _btnEditSupportBottom.Click += OnEditExistingSupportClick;
+
+            _btnExitEditMode = new Button
+            {
+                Text = "+ New Support",
+                Width = 112,
+                Height = 34,
+                BackColor = Color.FromArgb(22, 130, 62),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 8.8F, FontStyle.Bold),
+                Visible = false
+            };
+            _btnExitEditMode.Click += (s, e) => ExitEditMode();
+
             actionBar.Controls.Add(btnCreate);
+            actionBar.Controls.Add(_btnExitEditMode);
+            actionBar.Controls.Add(_btnEditSupportBottom);
             actionBar.Controls.Add(btnMto);
             actionBar.Controls.Add(btnExport);
             actionBar.Controls.Add(btnCopy);
@@ -1009,11 +1073,90 @@ namespace VfrPipeSupport.UI
                 BeginInvoke(new Action<PipeContext, string>(OnHostActivePipeChanged), ctx, msg);
                 return;
             }
+            // While editing an existing placed support in PDMS/E3D, only explicit 3D pipe pick ("3D PICKED:") relocates it;
+            // background CE hover/clicks should not accidentally clobber the support being edited.
+            if (_isEditingExistingInstance && (_host is ISupportEditHost) &&
+                (string.IsNullOrEmpty(msg) || !msg.StartsWith("3D PICKED:", StringComparison.OrdinalIgnoreCase)))
+            {
+                return;
+            }
             _pipe = ctx;
             BindPipeContextToUi();
             UpdatePreview();
             UpdatePlacementAidInHost();
             if (!string.IsNullOrEmpty(msg)) SetStatus(msg);
+        }
+
+        private void OnEditExistingSupportClick(object sender, EventArgs e)
+        {
+            if (!TryLoadSelectedSupportFromHost(true))
+            {
+                var editHost = _host as ISupportEditHost;
+                if (editHost != null)
+                {
+                    string pickMsg;
+                    editHost.StartInteractiveSupportEditPick(_repo, out pickMsg);
+                    SetStatus(pickMsg);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Checks if the current selection (CE) in PDMS/E3D is an existing VFR support STRU/primitive; if so, loads it into Edit Mode.
+        /// </summary>
+        public bool TryLoadSelectedSupportFromHost(bool showStatusIfNotSupport)
+        {
+            var editHost = _host as ISupportEditHost;
+            if (editHost == null || !_host.IsConnected) return false;
+
+            string msg;
+            SupportBuildRequest req = editHost.TryReadSelectedSupportForEdit(_repo, out msg);
+            if (req != null)
+            {
+                LoadRequestForEdit(req);
+                if (!string.IsNullOrEmpty(msg)) SetStatus(msg);
+                return true;
+            }
+            if (showStatusIfNotSupport && !string.IsNullOrEmpty(msg))
+                SetStatus(msg);
+            return false;
+        }
+
+        private void OnHostExistingSupportLoaded(SupportBuildRequest req, string msg)
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action<SupportBuildRequest, string>(OnHostExistingSupportLoaded), req, msg);
+                return;
+            }
+            if (req != null)
+            {
+                LoadRequestForEdit(req);
+            }
+            if (!string.IsNullOrEmpty(msg))
+                SetStatus(msg);
+        }
+
+        private void ExitEditMode()
+        {
+            _isEditingExistingInstance = false;
+            _editingStruRef = "";
+            _editingAttaRef = "";
+            _editingOrigTag = "";
+            if (_btnCreateMain != null)
+            {
+                _btnCreateMain.Text = _host.IsConnected ? "Create Support in Model" : "Generate & Copy Macro";
+                _btnCreateMain.BackColor = Color.FromArgb(22, 130, 62);
+            }
+            if (_btnExitEditMode != null)
+                _btnExitEditMode.Visible = false;
+            if (_txtLiveTag != null)
+                _txtLiveTag.BackColor = Color.FromArgb(236, 246, 255);
+            if (_chkAutoIncSerial != null)
+                _chkAutoIncSerial.Checked = true;
+            UpdatePreview();
+            SetStatus("Switched to New Support Mode — select a Pipe (CE) or Pick 3D Point to create a new support.");
         }
 
         private void OnPick3DPointClick(object sender, EventArgs e)
@@ -1238,7 +1381,10 @@ namespace VfrPipeSupport.UI
                 OverrideWidthB = (double)_numOvrW.Value,
                 OverrideThicknessT = (double)_numOvrT.Value,
                 OverrideClearanceMm = (double)_numOvrGap.Value,
-                OverrideTrunnionSize = trunOvr
+                OverrideTrunnionSize = trunOvr,
+                ReplaceExistingStruRef = _isEditingExistingInstance ? _editingStruRef : "",
+                ReplaceExistingAttaRef = _isEditingExistingInstance ? _editingAttaRef : "",
+                ReplaceExistingTag = _isEditingExistingInstance ? _editingOrigTag : ""
             };
         }
 
@@ -1297,14 +1443,37 @@ namespace VfrPipeSupport.UI
                     bool canTransform = _host.SupportsInteractive3DPick || (_host is IExternalPickHost);
                     if (_btnMoveLast != null) _btnMoveLast.Enabled = canTransform;
                     if (_btnRotLast != null) _btnRotLast.Enabled = canTransform;
-                    _mtoLedger.AddOrReplace(SupportMtoEngine.ExtractFromBuild(req, res, "Created"));
+                    if (_isEditingExistingInstance && !string.IsNullOrEmpty(_editingOrigTag) &&
+                        !string.Equals(_editingOrigTag, res.SupportTag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _mtoLedger.RemoveByTag(_editingOrigTag);
+                    }
+                    _mtoLedger.AddOrReplace(SupportMtoEngine.ExtractFromBuild(req, res, _isEditingExistingInstance ? "Updated" : "Created"));
                     if (!_isEditingExistingInstance && _chkAutoIncSerial.Checked) IncrementSerial();
                     MessageBox.Show((_isEditingExistingInstance ? "Support updated successfully:\r\n" : "Support created successfully:\r\n") + res.SupportTag + "\r\n\r\n" + msg,
                         _isEditingExistingInstance ? "Support Updated" : "Support Created", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     if (_isEditingExistingInstance)
                     {
-                        DialogResult = DialogResult.OK;
-                        Close();
+                        if (_host is IExternalPickHost)
+                        {
+                            DialogResult = DialogResult.OK;
+                            Close();
+                        }
+                        else
+                        {
+                            // In modeless PDMS / E3D, update tracked refs to the newly rebuilt STRU & ATTA
+                            // so the designer can keep tweaking parameters or click "+ New Support" anytime!
+                            var editHost = _host as ISupportEditHost;
+                            if (editHost != null && !string.IsNullOrEmpty(editHost.LastCreatedSupportRef))
+                                _editingStruRef = editHost.LastCreatedSupportRef;
+                            else
+                                _editingStruRef = SupportCodingEngine.ToPdmsName(res.SupportTag);
+
+                            _editingAttaRef = (editHost != null) ? (editHost.LastCreatedAttaRef ?? "") : "";
+                            _editingOrigTag = res.SupportTag;
+                            UpdatePreview();
+                            SetStatus("Updated support [" + res.SupportTag + "] in " + _host.HostName + ". Tweak further or click '+ New Support'.");
+                        }
                     }
                 }
                 else
@@ -1393,11 +1562,20 @@ namespace VfrPipeSupport.UI
         {
             if (existingReq == null) return;
             _isEditingExistingInstance = true;
+            _editingStruRef = existingReq.ReplaceExistingStruRef ?? "";
+            _editingAttaRef = existingReq.ReplaceExistingAttaRef ?? "";
+            _editingOrigTag = existingReq.ReplaceExistingTag ?? "";
+
+            bool isRevitModal = (_host is IExternalPickHost);
             if (_btnCreateMain != null)
             {
-                _btnCreateMain.Text = "Update Support Family";
+                _btnCreateMain.Text = isRevitModal ? "Update Support Family" : "Update Support in Model";
                 _btnCreateMain.BackColor = Color.FromArgb(0, 102, 204);
             }
+            if (_btnExitEditMode != null)
+                _btnExitEditMode.Visible = !isRevitModal;
+            if (_txtLiveTag != null)
+                _txtLiveTag.BackColor = Color.FromArgb(255, 243, 205);
             if (_chkAutoIncSerial != null) _chkAutoIncSerial.Checked = false;
 
             if (existingReq.Pipe != null)
@@ -1427,10 +1605,18 @@ namespace VfrPipeSupport.UI
             }
 
             _suppressUpdate = true;
+            if (!string.IsNullOrEmpty(existingReq.TargetZone) && _cmbZone != null)
+                _cmbZone.Text = existingReq.TargetZone;
             if (!string.IsNullOrEmpty(existingReq.AreaNo)) _txtAreaNo.Text = existingReq.AreaNo;
             if (!string.IsNullOrEmpty(existingReq.SerialNo)) _txtSerialNo.Text = existingReq.SerialNo;
             if (!string.IsNullOrEmpty(existingReq.SubType) && _cmbSubType.Items.Contains(existingReq.SubType))
                 _cmbSubType.SelectedItem = existingReq.SubType;
+            if (!string.IsNullOrEmpty(existingReq.FieldMethod))
+            {
+                for (int i = 0; i < _cmbFieldMethod.Items.Count; i++)
+                    if (_cmbFieldMethod.Items[i].ToString().StartsWith(existingReq.FieldMethod + " ", StringComparison.OrdinalIgnoreCase))
+                    { _cmbFieldMethod.SelectedIndex = i; break; }
+            }
             if (!string.IsNullOrEmpty(existingReq.MaterialCode))
             {
                 for (int i = 0; i < _cmbMatl.Items.Count; i++)
@@ -1445,6 +1631,7 @@ namespace VfrPipeSupport.UI
             }
             _chkLongShoe.Checked = existingReq.LongerShoe;
             _chkReinfPad.Checked = existingReq.IncludeReinfPad;
+            _chkCreateAtta.Checked = existingReq.CreateAttaForIsodraft;
             SetDecimalSafe(_numH, existingReq.HeightH);
             SetDecimalSafe(_numA, existingReq.SpanA);
             SetDecimalSafe(_numB, existingReq.OffsetB);
@@ -1467,7 +1654,9 @@ namespace VfrPipeSupport.UI
                 _cmbTrunnionOverride.SelectedItem = existingReq.OverrideTrunnionSize;
             _suppressUpdate = false;
             UpdatePreview();
-            SetStatus("Editing existing Revit Pipe Support Family [" + _txtLiveTag.Text + "] — adjust parameters and click 'Update Support Family'.");
+            SetStatus(isRevitModal
+                ? "Editing existing Revit Pipe Support Family [" + _txtLiveTag.Text + "] — adjust parameters and click 'Update Support Family'."
+                : "EDIT MODE: Editing existing support [" + (!string.IsNullOrEmpty(_editingOrigTag) ? _editingOrigTag : _txtLiveTag.Text) + "] — modify any parameter/type and click 'Update Support in Model'.");
         }
 
         private static void SetDecimalSafe(NumericUpDown num, double val)

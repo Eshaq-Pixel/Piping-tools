@@ -53,6 +53,7 @@ namespace VfrPipeSupport.Aveva
                 {
                     _activeForm.BringToFront();
                     _activeForm.Focus();
+                    _activeForm.TryLoadSelectedSupportFromHost(false);
                     return;
                 }
 

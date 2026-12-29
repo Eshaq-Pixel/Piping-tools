@@ -231,6 +231,11 @@ namespace VfrPipeSupport.Core.Models
         public string OverrideTrunnionSize { get; set; }
         public double OverrideClearanceMm { get; set; } // < 0 = Auto (3mm for guides, 0mm for anchors)
 
+        // In-place Edit / Replacement targets in AVEVA PDMS 12.1 SP4 & E3D
+        public string ReplaceExistingStruRef { get; set; }
+        public string ReplaceExistingAttaRef { get; set; }
+        public string ReplaceExistingTag { get; set; }
+
         public SupportBuildRequest()
         {
             TargetZone = "/ZONE-PIPE-SUPPORTS";
@@ -249,6 +254,9 @@ namespace VfrPipeSupport.Core.Models
             OverrideMemberSize = "";
             OverrideTrunnionSize = "";
             OverrideClearanceMm = -1.0;
+            ReplaceExistingStruRef = "";
+            ReplaceExistingAttaRef = "";
+            ReplaceExistingTag = "";
         }
     }
 

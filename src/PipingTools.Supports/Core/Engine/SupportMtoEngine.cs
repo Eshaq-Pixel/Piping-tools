@@ -638,6 +638,23 @@ namespace VfrPipeSupport.Core.Engine
             Save();
         }
 
+        public bool RemoveByTag(string supportTag)
+        {
+            if (string.IsNullOrEmpty(supportTag)) return false;
+            string clean = supportTag.Trim().TrimStart('/');
+            bool removed = false;
+            for (int i = _records.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(_records[i].SupportTag, clean, StringComparison.OrdinalIgnoreCase))
+                {
+                    _records.RemoveAt(i);
+                    removed = true;
+                }
+            }
+            if (removed) Save();
+            return removed;
+        }
+
         public int MergeRange(IEnumerable<SupportMtoRecord> incoming)
         {
             if (incoming == null) return 0;
