@@ -14,7 +14,8 @@ namespace PipingIso.Revit
 {
     public enum IfcElevationAlignMode
     {
-        BaseDatumToTargetEl = 0,
+        /// <summary>Drops the IFC vertically by exact ManualDropMeters (e.g. 1470.000 m -> Z shift = -1470.000 m from IFC original Z, idempotent!).</summary>
+        ManualDropMeters = 0,
         LowestPipeBopToTargetEl = 1,
         KeepIfcUtmElevation = 2
     }
@@ -59,8 +60,9 @@ namespace PipingIso.Revit
     {
         public long SelectedLinkInstanceId { get; set; } = -1;
         public string NewIfcFilePath { get; set; } = "";
-        public double TargetElevationMm { get; set; } = 0.0;
-        public IfcElevationAlignMode ElevationMode { get; set; } = IfcElevationAlignMode.BaseDatumToTargetEl;
+        /// <summary>In ManualDropMeters mode: meters to lower the IFC (e.g. 1470.000 lowers IFC by -1470.000m). In LowestPipeBopToTargetEl mode: target Revit Z in meters.</summary>
+        public double ElevationValueMeters { get; set; } = 0.0;
+        public IfcElevationAlignMode ElevationMode { get; set; } = IfcElevationAlignMode.ManualDropMeters;
         public bool ApplyTrueNorthRotation { get; set; } = false;
         public double ManualExtraRotationDeg { get; set; } = 0.0;
     }
@@ -723,15 +725,50 @@ namespace PipingIso.Revit
                 catch { }
             }
 
-            // 3. Measure ACTUAL PIPING ELEMENTS bounding box inside THIS link (ignoring Levels/Site/Grids at 0,0,0
-            //    which previously polluted linkInst.get_BoundingBox(null) and caused half-coordinate XY shift!)
-            Transform curXf = linkInst.GetTotalTransform();
-            ComputePhysicalPipingBoundsInHostSpace(linkDoc, curXf, linkInst, out XYZ curRefPt, out double curMinZFt);
+            // 3. EXACT 0.000 mm Origin Classification (ZERO bounding-box approximation error!):
+            //    Inspect the pipes' OWN local coordinates inside linkDoc (before linkInst transform) to know
+            //    whether Revit's OpenIFCDocument kept the IFCSITE UTM offset inside linkDoc geometry (Case 1: <33km, e.g. 1966m, 282m)
+            //    OR shifted IFCSITE to linkDoc's Internal Origin (0,0,0) (Case 2: >33km large UTM).
+            ComputePhysicalPipingBoundsInHostSpace(linkDoc, Transform.Identity, linkInst, out XYZ localPipesCenterFt, out double localPipesMinZFt);
+            double localCenterEMm = localPipesCenterFt.X * MmPerFt;
+            double localCenterNMm = localPipesCenterFt.Y * MmPerFt;
+
+            // Determine the EXACT UTM coordinate represented by linkDoc's Internal Origin (0, 0, 0)!
+            // Case 1: linkDoc geometry ALREADY carries IFCSITE UTM offset -> linkDoc (0,0,0) IS exact UTM (0, 0)!
+            // Case 2: linkDoc geometry is centered near (0,0) while ifcUtm is far -> linkDoc (0,0,0) IS exact UTM (ifcUtmE, ifcUtmN)!
+            double linkOriginUtmEMm = 0.0;
+            double linkOriginUtmNMm = 0.0;
+            bool linkGeometryAlreadyHasUtmXY = false;
+            if (ifcUtmE.HasValue && ifcUtmN.HasValue)
+            {
+                double distLocalToUtmMm = Math.Sqrt(
+                    Math.Pow(localCenterEMm - ifcUtmE.Value, 2) +
+                    Math.Pow(localCenterNMm - ifcUtmN.Value, 2));
+                double distLocalToZeroMm = Math.Sqrt(localCenterEMm * localCenterEMm + localCenterNMm * localCenterNMm);
+
+                if (distLocalToUtmMm < distLocalToZeroMm)
+                {
+                    // Case 1: Revit ALREADY applied IFCSITE (1966.225m, 282.191m) to linkDoc vertices -> linkDoc (0,0,0) == EXACT UTM (0, 0)!
+                    linkGeometryAlreadyHasUtmXY = true;
+                    linkOriginUtmEMm = 0.0;
+                    linkOriginUtmNMm = 0.0;
+                }
+                else
+                {
+                    // Case 2: Revit kept linkDoc vertices local around (0,0) -> linkDoc (0,0,0) == EXACT UTM (ifcUtmE, ifcUtmN)!
+                    linkGeometryAlreadyHasUtmXY = false;
+                    linkOriginUtmEMm = ifcUtmE.Value;
+                    linkOriginUtmNMm = ifcUtmN.Value;
+                }
+            }
 
             bool wasPinned = linkInst.Pinned;
             if (wasPinned) linkInst.Pinned = false;
 
+            Transform curXf = linkInst.GetTotalTransform();
+
             // 4. Rotation: ONLY rotate if the user explicitly enabled True North alignment or entered a manual angle!
+            //    Always rotate around curXf.Origin (the exact mathematical anchor of linkDoc) so zero XY lever-arm error occurs.
             double desiredRotRad = 0.0;
             bool doRotate = utmOpts.ApplyTrueNorthRotation || Math.Abs(utmOpts.ManualExtraRotationDeg) > 1e-4;
             if (doRotate)
@@ -743,70 +780,82 @@ namespace PipingIso.Revit
                 double rotDelta = desiredRotRad - curRotRad;
                 if (Math.Abs(rotDelta) > 1e-5)
                 {
-                    Line axisZ = Line.CreateBound(curRefPt, curRefPt + XYZ.BasisZ);
+                    Line axisZ = Line.CreateBound(curXf.Origin, curXf.Origin + XYZ.BasisZ);
                     ElementTransformUtils.RotateElement(doc, linkInst.Id, axisZ, rotDelta);
                     doc.Regenerate();
                     curXf = linkInst.GetTotalTransform();
-                    ComputePhysicalPipingBoundsInHostSpace(linkDoc, curXf, linkInst, out curRefPt, out curMinZFt);
                 }
             }
 
-            // 5. Compute exact XY move from ACTUAL pipe centroid -> Host Revit UTM and exact Z move -> User's Elevation!
+            // 5. EXACT 0.000 mm XY Translation: place linkDoc's Internal Origin (0,0,0) directly at UtmToHostInternal(linkOriginUtmE, linkOriginUtmN)!
             double moveXFt = 0.0;
             double moveYFt = 0.0;
             if (ifcUtmE.HasValue && ifcUtmN.HasValue)
             {
-                double dEMm = ifcUtmE.Value - hostE0Mm;
-                double dNMm = ifcUtmN.Value - hostN0Mm;
-                double targetXFt = (dEMm * uE + dNMm * uN) / MmPerFt;
-                double targetYFt = (dEMm * vE + dNMm * vN) / MmPerFt;
-                moveXFt = targetXFt - curRefPt.X;
-                moveYFt = targetYFt - curRefPt.Y;
+                double dEMm = linkOriginUtmEMm - hostE0Mm;
+                double dNMm = linkOriginUtmNMm - hostN0Mm;
+                double targetOriginXFt = (dEMm * uE + dNMm * uN) / MmPerFt;
+                double targetOriginYFt = (dEMm * vE + dNMm * vN) / MmPerFt;
+                moveXFt = targetOriginXFt - curXf.Origin.X;
+                moveYFt = targetOriginYFt - curXf.Origin.Y;
             }
 
+            // 6. EXACT Elevation (Z) Translation — Idempotent (never double-drops if run twice!)
+            double curPipesMinZHostFt = curXf.Origin.Z + localPipesMinZFt;
             double moveZFt = 0.0;
-            if (utmOpts.ElevationMode == IfcElevationAlignMode.LowestPipeBopToTargetEl)
+            if (utmOpts.ElevationMode == IfcElevationAlignMode.ManualDropMeters)
             {
-                moveZFt = (utmOpts.TargetElevationMm / MmPerFt) - curMinZFt;
+                // User specifies exact meters to LOWER the IFC (e.g. 1470.000 m -> linkInst.Origin.Z = -1470.000 m)
+                double desiredOriginZFt = -(utmOpts.ElevationValueMeters * 1000.0) / MmPerFt;
+                moveZFt = desiredOriginZFt - curXf.Origin.Z;
             }
-            else if (utmOpts.ElevationMode == IfcElevationAlignMode.KeepIfcUtmElevation && ifcUtmEl.HasValue)
+            else if (utmOpts.ElevationMode == IfcElevationAlignMode.LowestPipeBopToTargetEl)
             {
-                double targetZFt = (ifcUtmEl.Value - hostZ0Mm) / MmPerFt;
-                moveZFt = targetZFt - curMinZFt;
+                double targetBopFt = (utmOpts.ElevationValueMeters * 1000.0) / MmPerFt;
+                moveZFt = targetBopFt - curPipesMinZHostFt;
             }
-            else // BaseDatumToTargetEl: places lowest pipe / IFC Z-base cleanly at user's TargetElevationMm!
+            else // KeepIfcUtmElevation (aligns IFC Shared EL directly to Revit Host Shared EL)
             {
-                // If pipes inside IFC already include huge sea-level EL (e.g. 1472m from IfcSite), shift relative to curMinZFt;
-                // otherwise shift relative to link base Z=0 so relative heights stay intact.
-                bool hasHugeSeaLevelZ = Math.Abs(curMinZFt * MmPerFt) > 100000.0;
-                moveZFt = hasHugeSeaLevelZ
-                    ? ((utmOpts.TargetElevationMm / MmPerFt) - curMinZFt)
-                    : ((utmOpts.TargetElevationMm / MmPerFt) - curXf.Origin.Z);
+                double desiredOriginZFt = -hostZ0Mm / MmPerFt;
+                if (!linkGeometryAlreadyHasUtmXY && ifcUtmEl.HasValue)
+                    desiredOriginZFt = (ifcUtmEl.Value - hostZ0Mm) / MmPerFt;
+                moveZFt = desiredOriginZFt - curXf.Origin.Z;
             }
 
             XYZ moveVec = new XYZ(moveXFt, moveYFt, moveZFt);
-            if (moveVec.GetLength() > 1e-4)
+            if (moveVec.GetLength() > 1e-5)
             {
                 ElementTransformUtils.MoveElement(doc, linkInst.Id, moveVec);
+                doc.Regenerate();
             }
 
             if (wasPinned) linkInst.Pinned = true;
 
-            // 6. Verify resulting Shared UTM position directly from Revit API!
-            XYZ finalPt = curRefPt + moveVec;
-            ProjectPosition verified = hostLoc.GetProjectPosition(finalPt);
+            // 7. Verify resulting Shared UTM position of the link directly from Revit API!
+            Transform finalXf = linkInst.GetTotalTransform();
+            XYZ finalPipesCenterHost = finalXf.OfPoint(localPipesCenterFt);
+            ProjectPosition verified = hostLoc.GetProjectPosition(finalPipesCenterHost);
+            double finalLowestPipeZHostM = (finalXf.Origin.Z + localPipesMinZFt) * 0.3048;
+
+            string modeLabel = linkGeometryAlreadyHasUtmXY
+                ? "مبدا دقیق 0.000mm (IFCSITE داخل هندسه)"
+                : "مبدا دقیق 0.000mm (IFCSITE روی Origin)";
+
             string utmNote = (ifcUtmE.HasValue && ifcUtmN.HasValue)
                 ? string.Format(CultureInfo.InvariantCulture,
-                    "مختصات نهایی تاییدشده مرکز لوله‌ها در Revit UTM:\r\n• E = {0:0.000} m (هدف IFC: {4:0.000} m)\r\n• N = {1:0.000} m (هدف IFC: {5:0.000} m)\r\n• کف پایین‌ترین لوله (Z داخلی رویت): {2:+0.000;-0.000;0.000} m (جابه‌جایی dZ={3:+0.000;-0.000;0.000} m)",
+                    "انطباق ریاضی دقیق بدون خطای BoundingBox ({0}):\r\n" +
+                    "• مختصات تاییدشده در Revit UTM: E = {1:0.000} m | N = {2:0.000} m\r\n" +
+                    "• کاهش ارتفاع اعمال‌شده روی مبدا لینک (Z): {3:+0.000;-0.000;0.000} m\r\n" +
+                    "• تراز نهایی کف پایین‌ترین لوله در Revit: {4:+0.000;-0.000;0.000} m",
+                    modeLabel,
                     verified.EastWest * 0.3048, verified.NorthSouth * 0.3048,
-                    (curMinZFt + moveZFt) * 0.3048, moveZFt * 0.3048,
-                    ifcUtmE.Value / 1000.0, ifcUtmN.Value / 1000.0)
+                    finalXf.Origin.Z * 0.3048, finalLowestPipeZHostM)
                 : string.Format(CultureInfo.InvariantCulture,
-                    "متادیتای UTM داخل فایل IFC یافت نشد، اما تراز ارتفاعی لینک دقیقاً روی {0:+0.000;-0.000;0.000} m تنظیم شد.",
-                    (curMinZFt + moveZFt) * 0.3048);
+                    "متادیتای UTM یافت نشد، اما جابه‌جایی ارتفاعی ({0:+0.000;-0.000;0.000} m) دقیق اعمال شد (تراز کف پایین‌ترین لوله: {1:+0.000;-0.000;0.000} m).",
+                    finalXf.Origin.Z * 0.3048, finalLowestPipeZHostM);
 
             statusMessage = string.Format(
-                "فقط لینک انتخابی '{0}' با موفقیت روی مختصات UTM و تراز مشخص‌شده تنظیم شد (سایر لینک‌ها بدون تغییر ماندند — Ctrl+Z قابل بازگشت):\r\n{1}",
+                "فقط لینک انتخابی '{0}' با دقت میلی‌متری روی UTM و تراز مشخص‌شده قرار گرفت (سایر لینک‌ها بدون تغییر ماندند — Ctrl+Z قابل بازگشت):\r\n{1}",
                 linkInst.Name, utmNote);
             return true;
         }

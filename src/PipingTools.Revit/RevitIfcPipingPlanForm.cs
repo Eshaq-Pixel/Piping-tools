@@ -195,40 +195,58 @@ namespace PipingIso.Revit
                 MessageBox.Show("مختصات UTM مبدا داخلی Revit در کلیپ‌بورد کپی شد:\r\n" + clip, "Revit UTM", MessageBoxButtons.OK, MessageBoxIcon.Information);
             };
 
-            // Row 2: Elevation & Optional Rotation for UTM Import / Single-Link Align
+            // Row 2: Manual Vertical Drop (m) & Optional Rotation for UTM Import / Single-Link Align
             var lblTargetEl = new Label
             {
-                Text = "تراز درج IFC (mm):",
+                Text = "کاهش ارتفاع (متر پایین):",
                 AutoSize = true,
                 Location = new System.Drawing.Point(14, 48),
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                Font = new Font("Segoe UI", 8.4F, FontStyle.Bold),
                 ForeColor = System.Drawing.Color.FromArgb(3, 105, 161)
             };
             _numUtmTargetEl = new NumericUpDown
             {
-                Location = new System.Drawing.Point(124, 45),
-                Width = 98,
-                Minimum = -500000,
-                Maximum = 5000000,
-                DecimalPlaces = 0,
-                Increment = 500,
-                Value = 0
+                Location = new System.Drawing.Point(150, 45),
+                Width = 96,
+                Minimum = -10000M,
+                Maximum = 10000M,
+                DecimalPlaces = 3,
+                Increment = 1.0M,
+                Value = 0.000M
             };
 
             _cmbUtmElMode = new ComboBox
             {
-                Location = new System.Drawing.Point(228, 45),
-                Width = 248,
+                Location = new System.Drawing.Point(252, 45),
+                Width = 236,
                 DropDownStyle = ComboBoxStyle.DropDownList,
-                Font = new Font("Segoe UI", 8.3F)
+                Font = new Font("Segoe UI", 8.2F)
             };
             _cmbUtmElMode.Items.AddRange(new object[]
             {
-                "تراز پایه 0.000 فایل IFC -> روی این تراز",
-                "کف پایین‌ترین لوله (BOP) -> روی این تراز",
-                "حفظ تراز UTM اصلی داخل فایل IFC"
+                "کاهش ارتفاع دستی (متر پایین بیاید)",
+                "کف پایین‌ترین لوله (BOP) روی این تراز (m)",
+                "حفظ تراز اصلی UTM داخل فایل IFC"
             });
             _cmbUtmElMode.SelectedIndex = 0;
+            _cmbUtmElMode.SelectedIndexChanged += (s, e) =>
+            {
+                if (_cmbUtmElMode.SelectedIndex == 0)
+                {
+                    lblTargetEl.Text = "کاهش ارتفاع (متر پایین):";
+                    _numUtmTargetEl.Enabled = true;
+                }
+                else if (_cmbUtmElMode.SelectedIndex == 1)
+                {
+                    lblTargetEl.Text = "تراز هدف BOP (متر):";
+                    _numUtmTargetEl.Enabled = true;
+                }
+                else
+                {
+                    lblTargetEl.Text = "تراز خودکار UTM:";
+                    _numUtmTargetEl.Enabled = false;
+                }
+            };
 
             _chkApplyTrueNorth = new CheckBox
             {
@@ -237,14 +255,14 @@ namespace PipingIso.Revit
                     : "چرخش هم‌راستا با True North",
                 Checked = Math.Abs(_hostInfo.HostTrueNorthDeg) > 0.05,
                 AutoSize = true,
-                Location = new System.Drawing.Point(486, 48),
-                Font = new Font("Segoe UI", 8.2F, FontStyle.Bold),
+                Location = new System.Drawing.Point(496, 48),
+                Font = new Font("Segoe UI", 8.1F, FontStyle.Bold),
                 ForeColor = VfrBrandingBar.SlateMid
             };
-            var lblAng = new Label { Text = "زاویه دستی (°):", AutoSize = true, Location = new System.Drawing.Point(674, 48), Font = new Font("Segoe UI", 8.3F) };
+            var lblAng = new Label { Text = "زاویه دستی (°):", AutoSize = true, Location = new System.Drawing.Point(692, 48), Font = new Font("Segoe UI", 8.2F) };
             _numExtraAngle = new NumericUpDown
             {
-                Location = new System.Drawing.Point(756, 45),
+                Location = new System.Drawing.Point(774, 45),
                 Width = 68,
                 Minimum = -360,
                 Maximum = 360,
@@ -642,7 +660,7 @@ namespace PipingIso.Revit
             UtmPlacementOptions = new RevitUtmPlacementOptions
             {
                 SelectedLinkInstanceId = SelectedSourceLinkId,
-                TargetElevationMm = (double)_numUtmTargetEl.Value,
+                ElevationValueMeters = (double)_numUtmTargetEl.Value,
                 ElevationMode = (IfcElevationAlignMode)_cmbUtmElMode.SelectedIndex,
                 ApplyTrueNorthRotation = _chkApplyTrueNorth.Checked,
                 ManualExtraRotationDeg = (double)_numExtraAngle.Value
