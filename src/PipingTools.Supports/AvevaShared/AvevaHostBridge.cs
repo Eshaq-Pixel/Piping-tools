@@ -1964,6 +1964,14 @@ namespace VfrPipeSupport.Aveva
                     pipes = ScanPipingLineClasses(siteOrCeScope, out scanMsg);
                 }
 
+                // Automatically scan all PDMS Pipe Support ATTA tags in this scope and embed them into the IFC
+                // so Autodesk Revit can 1-click auto-build all Parametric Pipe Support Families directly from the IFC!
+                if (options.IncludeAttaSupportMarkers && (options.SupportAttas == null || options.SupportAttas.Count == 0))
+                {
+                    string attaScanMsg;
+                    options.SupportAttas = ScanPipeAttasForAutoSupport(siteOrCeScope, "", out attaScanMsg);
+                }
+
                 stats = PdmsRvmIfcEngine.ConvertRvmToIfcFile(stageRvm, targetIfcPath, pipes, classColors, options);
                 try { File.Delete(stageRvm); } catch { }
 
@@ -1989,6 +1997,7 @@ namespace VfrPipeSupport.Aveva
                     "• مختصات و تراز: {7}\r\n" +
                     "• تعداد خطوط لوله (IfcSystem): {1} لاین\r\n" +
                     "• تعداد المان‌های BIM (لوله، زانویی، فلنج، سه‌راهی، شیرآلات): {2} المان\r\n" +
+                    "• تعداد مارکرهای ATTA ساپورت درج‌شده برای ساخت خودکار در Revit: {8} عدد\r\n" +
                     "• احجام تحلیلی دقیق (Analytical Cylinders/Boxes): {3} عدد\r\n" +
                     "• احجام منحنی و چندوجهی (Elbows / Reducers / Valves Brep): {4} عدد\r\n" +
                     "• تعداد فایل IFC خروجی: {5}\r\n" +
@@ -2000,7 +2009,8 @@ namespace VfrPipeSupport.Aveva
                     stats.BrepSolids,
                     stats.OutputFiles.Count,
                     options.SeparateFilePerLine ? (Path.GetDirectoryName(targetIfcPath) ?? targetIfcPath) : targetIfcPath,
-                    coordSummary);
+                    coordSummary,
+                    stats.ExportedAttaMarkers);
                 return true;
             }
             catch (Exception ex)
@@ -2008,6 +2018,258 @@ namespace VfrPipeSupport.Aveva
                 statusMessage = "خطا در تولید فایل IFC از PDMS: " + ex.Message;
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Scans all Pipe Support Attachments (ATTA) inside the selected PDMS/E3D scope (SITE, ZONE, PIPE, or MDB),
+        /// reading STEX, Name, Description, Pipe/Branch, PSPEC, Bore, exact 3D World Position, and exact Pipe Axis Direction
+        /// for 1-click Auto-Build Supports in PDMS/E3D AND embedding into IFC for Revit Auto-Support Generation.
+        /// </summary>
+        public List<ScannedAttaSupportItem> ScanPipeAttasForAutoSupport(
+            string scopeExpr,
+            string targetSupportZone,
+            out string statusMessage)
+        {
+            var results = new List<ScannedAttaSupportItem>();
+            statusMessage = "";
+            try
+            {
+                string outPath = Path.Combine(Path.GetTempPath(), "vfr_ps_scan_attas.txt");
+                string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_scan_attas.mac");
+                if (File.Exists(outPath)) File.Delete(outPath);
+                string pmlOut = outPath.Replace("\\", "/");
+
+                string cleanScope = (scopeExpr ?? "").Trim();
+                bool allScope = string.IsNullOrEmpty(cleanScope) || cleanScope.StartsWith("(");
+                if (!allScope && !cleanScope.StartsWith("/") && !cleanScope.StartsWith("="))
+                    cleanScope = "/" + cleanScope;
+
+                string cleanSupZone = (targetSupportZone ?? "").Trim();
+                if (!string.IsNullOrEmpty(cleanSupZone) && !cleanSupZone.StartsWith("/") && !cleanSupZone.StartsWith("="))
+                    cleanSupZone = "/" + cleanSupZone;
+
+                var sb = new StringBuilder();
+                sb.AppendLine("ONERROR CONTINUE");
+                sb.AppendLine("!saved = !!CE");
+                sb.AppendLine("!out = object ARRAY()");
+
+                // 1. Collect existing Support STRU names in targetSupportZone so we flag AlreadyHasSupport cleanly
+                sb.AppendLine("!existingStrus = object ARRAY()");
+                if (!string.IsNullOrEmpty(cleanSupZone))
+                {
+                    sb.AppendFormat("{0}\r\n", cleanSupZone);
+                    sb.AppendLine("HANDLE ANY");
+                    sb.AppendLine("ELSEHANDLE NONE");
+                    sb.AppendLine("  VAR !sRefs COLLECT ALL STRU FOR CE");
+                    sb.AppendLine("  HANDLE ANY");
+                    sb.AppendLine("    !sRefs = object ARRAY()");
+                    sb.AppendLine("  ENDHANDLE");
+                    sb.AppendLine("  DO !sr VALUES !sRefs");
+                    sb.AppendLine("    !sd = !sr.DBREF()");
+                    sb.AppendLine("    HANDLE ANY");
+                    sb.AppendLine("      SKIP");
+                    sb.AppendLine("    ENDHANDLE");
+                    sb.AppendLine("    !sn = !sd.NAME.AFTER('/').UPCASE()");
+                    sb.AppendLine("    HANDLE ANY");
+                    sb.AppendLine("      SKIP");
+                    sb.AppendLine("    ENDHANDLE");
+                    sb.AppendLine("    IF (!sn.LENGTH() GT 0) THEN");
+                    sb.AppendLine("      !existingStrus.append(!sn)");
+                    sb.AppendLine("    ENDIF");
+                    sb.AppendLine("  ENDDO");
+                    sb.AppendLine("ENDHANDLE");
+                }
+
+                // 2. Collect all ATTA elements in the requested piping scope
+                sb.AppendLine("!attas = object ARRAY()");
+                if (!allScope)
+                {
+                    sb.AppendFormat("{0}\r\n", cleanScope);
+                    sb.AppendLine("HANDLE ANY");
+                    sb.AppendLine("  !attas = object ARRAY()");
+                    sb.AppendLine("ELSEHANDLE NONE");
+                    sb.AppendLine("  IF (!!CE.TYPE EQ 'ATTA') THEN");
+                    sb.AppendLine("    !attas.append(!!CE.REF.STRING())");
+                    sb.AppendLine("  ELSE");
+                    sb.AppendLine("    VAR !attas COLLECT ALL ATTA FOR CE");
+                    sb.AppendLine("    HANDLE ANY");
+                    sb.AppendLine("      !attas = object ARRAY()");
+                    sb.AppendLine("    ENDHANDLE");
+                    sb.AppendLine("  ENDIF");
+                    sb.AppendLine("ENDHANDLE");
+                }
+                else
+                {
+                    sb.AppendLine("VAR !attas COLLECT ALL ATTA");
+                    sb.AppendLine("HANDLE ANY");
+                    sb.AppendLine("  !attas = object ARRAY()");
+                    sb.AppendLine("ENDHANDLE");
+                }
+
+                sb.AppendLine("DO !a VALUES !attas");
+                sb.AppendLine("  !ad = !a.DBREF()");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    SKIP");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !aRef = !ad.REF.STRING()");
+                sb.AppendLine("  !aName = ''");
+                sb.AppendLine("  !aName = !ad.NAME");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !aStex = ''");
+                sb.AppendLine("  !aStex = !ad.STEX");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !aDesc = ''");
+                sb.AppendLine("  !aDesc = !ad.DESC");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !br = !ad.OWNER");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    !br = object DBREF()");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !brName = ''");
+                sb.AppendLine("  !piName = ''");
+                sb.AppendLine("  !pSpec = ''");
+                sb.AppendLine("  !bore = 100");
+                sb.AppendLine("  !insu = 0");
+                sb.AppendLine("  IF (!br NEQ NULREF) THEN");
+                sb.AppendLine("    !brName = !br.NAME");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    !pi = !br.OWNER");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      !pi = object DBREF()");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    IF (!pi NEQ NULREF) THEN");
+                sb.AppendLine("      !piName = !pi.NAME");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("      !pSpec = !pi.PSPE.NAME");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("    ENDIF");
+                sb.AppendLine("    IF (!pSpec.LENGTH() EQ 0) THEN");
+                sb.AppendLine("      !pSpec = !br.PSPE.NAME");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("    ENDIF");
+                sb.AppendLine("    !bore = !br.HBORE.REAL()");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      !bore = 100");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("  !ab = !ad.ABORE.REAL()");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    !ab = 0");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  IF (!ab GT 5) THEN");
+                sb.AppendLine("    !bore = !ab");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("  !pos = !ad.POSITION.WRT(WORLD)");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    SKIP");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !dx = 1");
+                sb.AppendLine("  !dy = 0");
+                sb.AppendLine("  !dz = 0");
+                sb.AppendLine("  !ldir = !ad.LDIR.WRT(WORLD)");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    !ldir = !ad.P2.DIRECTION.WRT(WORLD)");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      !ldir = object DIRECTION('E')");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !dx = !ldir.EAST");
+                sb.AppendLine("  !dy = !ldir.NORTH");
+                sb.AppendLine("  !dz = !ldir.UP");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    !dx = 1");
+                sb.AppendLine("    !dy = 0");
+                sb.AppendLine("    !dz = 0");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !hasDup = '0'");
+                sb.AppendLine("  !stUp = !aStex.UPCASE().TRIM()");
+                sb.AppendLine("  IF (!stUp.LENGTH() GT 0 AND !existingStrus.FIND(!stUp).SIZE() GT 0) THEN");
+                sb.AppendLine("    !hasDup = '1'");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("  !line = !aRef + '~' + !aName + '~' + !aStex + '~' + !aDesc + '~' + !piName + '~' + !brName + '~' + !pSpec + '~' + !bore.STRING() + '~' + !pos.EAST.STRING() + '~' + !pos.NORTH.STRING() + '~' + !pos.UP.STRING() + '~' + !dx.STRING() + '~' + !dy.STRING() + '~' + !dz.STRING() + '~' + !hasDup");
+                sb.AppendLine("  !out.append(!line)");
+                sb.AppendLine("ENDDO");
+
+                sb.AppendLine("$!saved");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendFormat("!f = object FILE('{0}')\r\n", pmlOut);
+                sb.AppendLine("!f.writefile('OVERWRITE', !out)");
+
+                _isInternalBusy = true;
+                try
+                {
+                    File.WriteAllText(macPath, sb.ToString(), Encoding.ASCII);
+                    RunMacroFile(macPath);
+                }
+                finally
+                {
+                    _isInternalBusy = false;
+                }
+
+                if (File.Exists(outPath))
+                {
+                    foreach (string raw in File.ReadAllLines(outPath))
+                    {
+                        string ln = raw.Trim();
+                        if (string.IsNullOrEmpty(ln)) continue;
+                        string[] tk = ln.Split('~');
+                        if (tk.Length < 15) continue;
+
+                        double bore = ParseSafeDouble(tk[7], 100.0);
+                        PipeSizeInfo sz = PipeSizeTable.FromBoreMm(bore);
+                        string pSpec = tk[6].Trim();
+                        string pipeNm = tk[4].Trim();
+
+                        var item = new ScannedAttaSupportItem
+                        {
+                            AttaRef = tk[0].Trim(),
+                            AttaName = tk[1].Trim(),
+                            Stex = tk[2].Trim(),
+                            Description = tk[3].Trim(),
+                            PipeName = pipeNm,
+                            BranchName = tk[5].Trim(),
+                            LineClass = LineClassColorManager.ExtractLineClass(pSpec, pipeNm, ""),
+                            NominalBoreMm = bore,
+                            NpsSize = sz.Nps,
+                            PipeOdMm = sz.OdMm,
+                            PositionMm = new Vector3D(
+                                ParseSafeDouble(tk[8], 0.0),
+                                ParseSafeDouble(tk[9], 0.0),
+                                ParseSafeDouble(tk[10], 0.0)),
+                            PipeDir = new Vector3D(
+                                ParseSafeDouble(tk[11], 1.0),
+                                ParseSafeDouble(tk[12], 0.0),
+                                ParseSafeDouble(tk[13], 0.0)).Normalize(),
+                            AlreadyHasSupport = (tk[14].Trim() == "1")
+                        };
+                        results.Add(item);
+                    }
+                }
+
+                statusMessage = string.Format("اسکن ATTA تکمیل شد: {0} اتچمنت ساپورت در محدوده انتخابی شناسایی شد.", results.Count);
+            }
+            catch (Exception ex)
+            {
+                statusMessage = "خطا در اسکن ATTAهای PDMS: " + ex.Message;
+            }
+            return results;
+        }
+
+        private static double ParseSafeDouble(string s, double defVal)
+        {
+            if (string.IsNullOrEmpty(s)) return defVal;
+            double v;
+            if (double.TryParse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out v))
+                return v;
+            return defVal;
         }
 
         #endregion

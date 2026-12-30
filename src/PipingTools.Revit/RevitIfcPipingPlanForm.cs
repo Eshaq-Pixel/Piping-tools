@@ -22,7 +22,8 @@ namespace PipingIso.Revit
         AutoTagActiveViewOnly = 2,
         PickCustomTwoPointSection = 3,
         LinkNewIfcOnUtm = 4,
-        AlignSelectedLinkOnUtm = 5
+        AlignSelectedLinkOnUtm = 5,
+        AutoBuildSupportsFromIfcAttas = 6
     }
 
     /// <summary>
@@ -292,6 +293,22 @@ namespace PipingIso.Revit
             VfrBrandingBar.StyleModernButton(btnAlignThisLink, VfrBrandingBar.AccentAmber, System.Drawing.Color.White, true);
             btnAlignThisLink.Click += OnAlignSelectedLinkClick;
 
+            var btnAutoBuildAtta = new Button
+            {
+                Text = "⚡ ساخت خودکار ساپورت از ATTA",
+                Location = new System.Drawing.Point(602, 78),
+                Width = 288,
+                Height = 30
+            };
+            VfrBrandingBar.StyleModernButton(btnAutoBuildAtta, System.Drawing.Color.FromArgb(13, 148, 136), System.Drawing.Color.White, true);
+            btnAutoBuildAtta.Click += (s, e) =>
+            {
+                ReadOptionsFromUi();
+                ChosenAction = IfcPipingPlanDialogAction.AutoBuildSupportsFromIfcAttas;
+                DialogResult = DialogResult.OK;
+                Close();
+            };
+
             _lblScanStats = new Label
             {
                 AutoSize = true,
@@ -305,7 +322,7 @@ namespace PipingIso.Revit
             {
                 lblSrc, _cmbSourceLink, btnFastScan, btnCopyUtm,
                 lblTargetEl, _numUtmTargetEl, _cmbUtmElMode, _chkApplyTrueNorth, lblAng, _numExtraAngle,
-                btnLinkNewIfc, btnAlignThisLink, _lblScanStats
+                btnLinkNewIfc, btnAlignThisLink, btnAutoBuildAtta, _lblScanStats
             });
 
             // ================= BODY: ELEVATIONS TABLE + SETTINGS =================
@@ -743,6 +760,10 @@ namespace PipingIso.Revit
                     {
                         RevitIfcPipingPlanEngine.AlignSelectedLinkToUtmAndElevation(uidoc, dlg.UtmPlacementOptions, out statusMsg);
                         TaskDialog.Show("Piping Tools — Align Selected IFC Link", statusMsg);
+                    }
+                    else if (dlg.ChosenAction == IfcPipingPlanDialogAction.AutoBuildSupportsFromIfcAttas)
+                    {
+                        RevitIfcAttaSupportCommand.RunInteractiveAutoBuild(uidoc, dlg.SelectedSourceLinkId);
                     }
                     else
                     {

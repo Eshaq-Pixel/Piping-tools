@@ -97,6 +97,7 @@ namespace VfrPipeSupport.UI
         private bool _3dTagsVisible;
         private LineClassColorForm _nwdColorForm;
         private PdmsIfcExportForm _ifcExportForm;
+        private AttaAutoSupportForm _attaAutoForm;
         private Label _lblStdInfo;
         private Label _lblWarnings;
         private SupportSchematicControl _schematic;
@@ -952,10 +953,22 @@ namespace VfrPipeSupport.UI
             VfrBrandingBar.StyleModernButton(btnIfcExport, Color.FromArgb(14, 116, 144), Color.White, true);
             btnIfcExport.Click += OnOpenPdmsIfcExporterClick;
 
+            var btnAutoAtta = new Button
+            {
+                Text = "⚡ Build from ATTA",
+                Width = 132,
+                Height = 34,
+                Font = new Font("Segoe UI", 8.6F, FontStyle.Bold),
+                Visible = (_host is INwdLineClassHost)
+            };
+            VfrBrandingBar.StyleModernButton(btnAutoAtta, VfrBrandingBar.AccentAmber, Color.White, true);
+            btnAutoAtta.Click += OnOpenAutoBuildFromAttaClick;
+
             actionBar.Controls.Add(btnCreate);
             actionBar.Controls.Add(_btnExitEditMode);
             actionBar.Controls.Add(_btnEditSupportBottom);
             actionBar.Controls.Add(btnMto);
+            actionBar.Controls.Add(btnAutoAtta);
             actionBar.Controls.Add(btnNwdColors);
             actionBar.Controls.Add(btnIfcExport);
             actionBar.Controls.Add(btnExport);
@@ -1963,6 +1976,24 @@ namespace VfrPipeSupport.UI
                 _btnToggle3DTags.ForeColor = _3dTagsVisible ? Color.White : Color.FromArgb(3, 105, 161);
             }
             SetStatus(msg);
+        }
+
+        private void OnOpenAutoBuildFromAttaClick(object sender, EventArgs e)
+        {
+            var nwdHost = _host as INwdLineClassHost;
+            if (nwdHost == null) return;
+
+            if (_attaAutoForm != null && !_attaAutoForm.IsDisposed)
+            {
+                _attaAutoForm.BringToFront();
+                _attaAutoForm.Activate();
+                return;
+            }
+
+            string zone = (_cmbZone != null && !string.IsNullOrEmpty(_cmbZone.Text)) ? _cmbZone.Text : "/ZONE-PIPE-SUPPORTS";
+            _attaAutoForm = new AttaAutoSupportForm(_host, nwdHost, _repo, _config, zone);
+            _attaAutoForm.FormClosed += (s, args) => { _attaAutoForm = null; };
+            _attaAutoForm.Show(this);
         }
 
         private void OnOpenPdmsIfcExporterClick(object sender, EventArgs e)

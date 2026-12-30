@@ -60,6 +60,8 @@ namespace PipingIso.Revit
                 "1-Click collision-free Support Tagging on all placed Pipe Supports in the active Plan, Section, Elevation, or 3D view", "params");
             AddBtn(panelSup, "VfrFullSupportStudioBtn", "Full 4-View\nStudio", dll, "VfrPipeSupport.Revit.OpenFullSupportStudioCommand",
                 "Open the full 4-View Engineering Preview & MTO Studio window", "params");
+            AddBtn(panelSup, "VfrAutoAttaSupportsBtn", "Auto-Build\nfrom IFC ATTA", dll, "PipingIso.Revit.RevitIfcAttaSupportCommand",
+                "Scan PDMS ATTA support tags embedded inside linked/imported IFC files and auto-place Parametric VFR Pipe Support Families (all 119 standards)", "support_atta");
             AddBtn(panelSup, "VfrExportSupportRfaBtn", "Export .RFA\nFamily", dll, "VfrPipeSupport.Revit.ExportSupportRfaCommand",
                 "Export any placed VFR Pipe Support Family directly to a standalone .rfa Revit Family file", "support_rfa");
 
@@ -125,6 +127,7 @@ namespace PipingIso.Revit
                         "donate"     => System.Drawing.Color.FromArgb(225, 29, 72),
                         "support_gen"  => System.Drawing.Color.FromArgb(215, 90, 35),
                         "support_edit" => System.Drawing.Color.FromArgb(25, 135, 84),
+                        "support_atta" => System.Drawing.Color.FromArgb(13, 148, 136),
                         "support_rfa"  => System.Drawing.Color.FromArgb(115, 70, 175),
                         "hydraulics"   => System.Drawing.Color.FromArgb(3, 105, 161),
                         _              => System.Drawing.Color.FromArgb(37, 99, 235)

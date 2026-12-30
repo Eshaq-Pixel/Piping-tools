@@ -88,6 +88,10 @@ namespace VfrPipeSupport.UI
             VfrPipeSupport.Core.Engine.PdmsIfcExportOptions options,
             out VfrPipeSupport.Core.Engine.PdmsIfcExportStats stats,
             out string statusMessage);
+        List<VfrPipeSupport.Core.Engine.ScannedAttaSupportItem> ScanPipeAttasForAutoSupport(
+            string scopeExpr,
+            string targetSupportZone,
+            out string statusMessage);
     }
 
     /// <summary>

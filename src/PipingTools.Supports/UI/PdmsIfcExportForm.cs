@@ -33,6 +33,7 @@ namespace VfrPipeSupport.UI
         private ComboBox _cmbQuality;
         private CheckBox _chkInsulation;
         private CheckBox _chkSupports;
+        private CheckBox _chkAttaMarkers;
         private CheckBox _chkSeparatePerLine;
         private ComboBox _cmbCoordMode;
         private ComboBox _cmbUtmZone;
@@ -474,6 +475,7 @@ namespace VfrPipeSupport.UI
 
             _chkSupports = new CheckBox { Text = "شامل ساپورت‌ها", Checked = true, AutoSize = true, Location = new Point(556, 12) };
             _chkInsulation = new CheckBox { Text = "شامل عایق لوله‌ها", Checked = false, AutoSize = true, Location = new Point(666, 12) };
+            _chkAttaMarkers = new CheckBox { Text = "شامل تگ‌های ATTA ساپورت (برای ساخت خودکار در Revit)", Checked = true, AutoSize = true, Location = new Point(220, 42), Font = new Font("Segoe UI", 8.4F, FontStyle.Bold), ForeColor = VfrBrandingBar.AccentGreen };
             _chkSeparatePerLine = new CheckBox { Text = "فایل IFC جدا برای هر لاین", Checked = false, AutoSize = true, Location = new Point(14, 42), Font = new Font("Segoe UI", 8.5F, FontStyle.Bold), ForeColor = VfrBrandingBar.AccentBlue };
 
             _lblStatus = new Label
@@ -510,7 +512,7 @@ namespace VfrPipeSupport.UI
 
             footer.Controls.AddRange(new Control[]
             {
-                lblSchema, _cmbSchema, lblQual, _cmbQuality, _chkSupports, _chkInsulation,
+                lblSchema, _cmbSchema, lblQual, _cmbQuality, _chkSupports, _chkInsulation, _chkAttaMarkers,
                 _chkSeparatePerLine, _lblStatus, btnExportIfc, btnClose
             });
 
@@ -705,6 +707,7 @@ namespace VfrPipeSupport.UI
                 MeshQuality = _cmbQuality.SelectedIndex,
                 IncludeSupports = _chkSupports.Checked,
                 IncludeInsulation = _chkInsulation.Checked,
+                IncludeAttaSupportMarkers = _chkAttaMarkers.Checked,
                 SeparateFilePerLine = _chkSeparatePerLine.Checked,
                 SelectedPipeNames = (selectedItems.Count < _allPipes.Count) ? selectedSet : null,
                 CoordinateMode = (IfcCoordinateMode)_cmbCoordMode.SelectedIndex,

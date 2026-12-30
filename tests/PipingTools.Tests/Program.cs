@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using PipingIso.Core;
+using VfrPipeSupport.Core.Data;
+using VfrPipeSupport.Core.Engine;
+using VfrPipeSupport.Core.Models;
 
 namespace PipingTools.Tests
 {
@@ -736,6 +739,103 @@ namespace PipingTools.Tests
 
                 var secTags = PipingIso.Core.PipingPlan.RevitIfcPipingPlanAlgorithm.ComputeSectionTagLayout(rackRuns, autoSecs[0], planOpts);
                 Assert(secTags.Count == 5, $"ComputeSectionTagLayout tags all 5 unique pipes across both tiers inside PP-SEC-A-A (actual={secTags.Count})");
+            }
+
+            // 10. Verify PDMS ATTA -> Auto-Support Parser + IFC ATTA Marker Embedding + Revit Roundtrip
+            {
+                var attaRepo = new StandardSupportRepository();
+                var attaBuilder = new SupportGeometryBuilder(attaRepo);
+                var attaCfg = new SupportConfig();
+
+                // 10a. Full VFR tag parsing (GS6A-4-100-003, S1-6-204-001K-b, shorthand AS8B H=750)
+                var a1 = new ScannedAttaSupportItem
+                {
+                    AttaRef = "=1234/567",
+                    AttaName = "/ATTA-GS6A-003",
+                    Stex = "GS6A-4-100-003",
+                    PipeName = "/4\"-P-100-001-A1P",
+                    LineClass = "A1P",
+                    NominalBoreMm = 100.0,
+                    PositionMm = new Vector3D(5000, 12000, 3500),
+                    PipeDir = new Vector3D(0, 1, 0)
+                };
+                var p1 = AttaAutoSupportParser.ParseAtta(attaRepo, a1, 500.0, 1);
+                Assert(p1.IsRecognized && p1.StandardCode == "GS6" && p1.SubType == "A" && p1.NpsSize == "4\"" && p1.AreaNo == "100" && p1.SerialNo == "003",
+                    $"AttaAutoSupportParser parses full VFR tag GS6A-4-100-003 (Std={p1.StandardCode}, Sub={p1.SubType}, NPS={p1.NpsSize})");
+
+                var req1 = AttaAutoSupportParser.BuildSupportRequest(attaRepo, p1, "/ZONE-SUPPORTS", false);
+                var res1 = attaBuilder.Build(req1, attaCfg, false);
+                Assert(res1 != null && res1.Elements != null && res1.Elements.Count >= 2 && res1.SupportTag == "GS6A-4-100-003" && !req1.CreateAttaForIsodraft,
+                    $"AttaAutoSupportParser -> SupportGeometryBuilder generates valid 3D GS6 support ({res1?.Elements?.Count} elements, CreateAttaForIsodraft=false)");
+
+                var a2 = new ScannedAttaSupportItem
+                {
+                    Stex = "S1-6-204-001K-b",
+                    PipeName = "/6\"-CW-204-A1O",
+                    NominalBoreMm = 150.0,
+                    PositionMm = new Vector3D(1000, 2000, 4000),
+                    PipeDir = new Vector3D(1, 0, 0)
+                };
+                var p2 = AttaAutoSupportParser.ParseAtta(attaRepo, a2, 500.0, 2);
+                Assert(p2.IsRecognized && p2.StandardCode == "S1" && p2.MaterialCode == "K" && p2.ShoeHeightCode == "b" && p2.NpsSize == "6\"",
+                    $"AttaAutoSupportParser parses S1-6-204-001K-b with MaterialCode={p2.MaterialCode}, ShoeHeightCode={p2.ShoeHeightCode}");
+
+                var a3 = new ScannedAttaSupportItem
+                {
+                    Stex = "AS8B H=750",
+                    PipeName = "/8\"-P-300-B1F",
+                    NominalBoreMm = 200.0,
+                    PositionMm = new Vector3D(2000, 3000, 5000),
+                    PipeDir = new Vector3D(1, 0, 0)
+                };
+                var p3 = AttaAutoSupportParser.ParseAtta(attaRepo, a3, 500.0, 3);
+                Assert(p3.IsRecognized && p3.StandardCode == "AS8" && p3.SubType == "B" && Math.Abs(p3.HeightHMm - 750.0) < 0.1,
+                    $"AttaAutoSupportParser parses shorthand 'AS8B H=750' (Std={p3.StandardCode}, Sub={p3.SubType}, H={p3.HeightHMm}mm)");
+
+                // 10b. IFC Export with Embedded ATTA Support Markers + Revit Roundtrip
+                string tmpRvmAtta = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vfr_test_atta_" + Guid.NewGuid().ToString("N").Substring(0, 6) + ".rvm");
+                string tmpIfcAtta = System.IO.Path.ChangeExtension(tmpRvmAtta, ".ifc");
+                try
+                {
+                    BuildSyntheticPdmsRvmFile(tmpRvmAtta);
+                    var ifcOptsAtta = new PdmsIfcExportOptions
+                    {
+                        UseIfc4 = true,
+                        CoordinateMode = IfcCoordinateMode.RevitAutoCenterZero,
+                        IncludeAttaSupportMarkers = true,
+                        SupportAttas = new List<ScannedAttaSupportItem> { a1, a2 }
+                    };
+                    var attaPipes = new List<ScannedPipeLineClassItem>
+                    {
+                        new ScannedPipeLineClassItem { PipeName = "/10\"-BA-005-45-A1K-N", RawPspec = "/A1K", LineClass = "A1K" },
+                        new ScannedPipeLineClassItem { PipeName = "/6\"-CWS-101-A1P-N", RawPspec = "/A1P", LineClass = "A1P" }
+                    };
+                    var attaColors = new Dictionary<string, LineClassRgb>(StringComparer.OrdinalIgnoreCase);
+                    LineClassColorManager.AssignDistinctColorsForClasses(new[] { "A1K", "A1P" }, attaColors);
+                    var ifcAttaRes = PdmsRvmIfcEngine.ConvertRvmToIfcFile(tmpRvmAtta, tmpIfcAtta, attaPipes, attaColors, ifcOptsAtta);
+                    string ifcAttaTxt = System.IO.File.ReadAllText(tmpIfcAtta);
+                    Assert(ifcAttaRes.ExportedAttaMarkers == 2 &&
+                           ifcAttaTxt.Contains("PDMS_ATTA_SUPPORT") &&
+                           ifcAttaTxt.Contains("Pset_PdmsSupportAtta") &&
+                           ifcAttaTxt.Contains("GS6A-4-100-003") &&
+                           ifcAttaTxt.Contains("S1-6-204-001K-b"),
+                        $"PdmsRvmIfcEngine embeds {ifcAttaRes.ExportedAttaMarkers} PDMS ATTA markers with Pset_PdmsSupportAtta into IFC4");
+
+                    // Roundtrip parse IFC Description back into ScannedAttaSupportItem -> ParsedAttaSupportSpec
+                    string descStr = AttaAutoSupportParser.FormatIfcAttaDescription(a1, p1);
+                    bool rtOk = AttaAutoSupportParser.TryParseIfcAttaMarker(
+                        "ATTA: GS6A-4-100-003", descStr, "GS6A-4-100-003",
+                        "", "", "", "", 0.0,
+                        new Vector3D(4000, 10000, 3000), null, attaRepo, out ScannedAttaSupportItem rtItem);
+                    Assert(rtOk && rtItem != null && rtItem.Stex == "GS6A-4-100-003" &&
+                           Math.Abs(rtItem.PipeDir.Y - 1.0) < 1e-4 && Math.Abs(rtItem.NominalBoreMm - 100.0) < 0.1,
+                        "AttaAutoSupportParser.TryParseIfcAttaMarker roundtrips Tag, Bore, Line & 3D PipeDir losslessly for Revit");
+                }
+                finally
+                {
+                    try { if (System.IO.File.Exists(tmpRvmAtta)) System.IO.File.Delete(tmpRvmAtta); } catch { }
+                    try { if (System.IO.File.Exists(tmpIfcAtta)) System.IO.File.Delete(tmpIfcAtta); } catch { }
+                }
             }
         }
 

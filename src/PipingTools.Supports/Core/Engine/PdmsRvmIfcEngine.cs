@@ -26,6 +26,8 @@ namespace VfrPipeSupport.Core.Engine
         public bool UseIfc4 { get; set; }
         public bool IncludeInsulation { get; set; }
         public bool IncludeSupports { get; set; }
+        public bool IncludeAttaSupportMarkers { get; set; }
+        public List<ScannedAttaSupportItem> SupportAttas { get; set; }
         public bool SeparateFilePerLine { get; set; }
         /// <summary>0 = Fast (8 sides), 1 = Standard (12 sides), 2 = High (20 sides)</summary>
         public int MeshQuality { get; set; }
@@ -59,6 +61,8 @@ namespace VfrPipeSupport.Core.Engine
             UseIfc4 = false;
             IncludeInsulation = false;
             IncludeSupports = true;
+            IncludeAttaSupportMarkers = true;
+            SupportAttas = null;
             SeparateFilePerLine = false;
             MeshQuality = 1;
             ProjectName = "PDMS Piping BIM Model";
@@ -91,6 +95,7 @@ namespace VfrPipeSupport.Core.Engine
         public int ExportedSolids { get; set; }
         public int AnalyticalSolids { get; set; }
         public int BrepSolids { get; set; }
+        public int ExportedAttaMarkers { get; set; }
         public double AppliedOriginEMm { get; set; }
         public double AppliedOriginNMm { get; set; }
         public double AppliedOriginZMm { get; set; }
@@ -1438,6 +1443,102 @@ namespace VfrPipeSupport.Core.Engine
                         psetGroupMeta[psetKey] = el;
                     }
                     psetElems.Add(elemId);
+                }
+
+                // Emit PDMS Pipe Support ATTA Markers (for 1-click Auto-Build Parametric Pipe Supports in Revit!)
+                if (options.IncludeAttaSupportMarkers && options.SupportAttas != null && options.SupportAttas.Count > 0)
+                {
+                    var attaRepo = new VfrPipeSupport.Core.Data.StandardSupportRepository();
+                    int attaStyleId = CreateIfcSurfaceStyle(b, "PDMS_ATTA_SUPPORT", new LineClassRgb(249, 115, 22), options.UseIfc4);
+                    int attaRectProf = b.Add(string.Format("IFCRECTANGLEPROFILEDEF(.AREA.,$,#{0},120.,120.)", idAxis2D));
+
+                    HashSet<string> pipeFilterSet = null;
+                    if (options.SelectedPipeNames != null && options.SelectedPipeNames.Count > 0)
+                    {
+                        pipeFilterSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (string s in options.SelectedPipeNames)
+                        {
+                            if (string.IsNullOrEmpty(s)) continue;
+                            pipeFilterSet.Add(s.Trim());
+                            pipeFilterSet.Add(s.Trim().TrimStart('/'));
+                            pipeFilterSet.Add("/" + s.Trim().TrimStart('/'));
+                        }
+                    }
+
+                    string attaZoneKey = "/PDMS-SUPPORT-ATTAS";
+                    int attaSerial = 1;
+                    foreach (var atta in options.SupportAttas)
+                    {
+                        if (atta == null) continue;
+                        if (pipeFilterSet != null && !string.IsNullOrEmpty(atta.PipeName) && !pipeFilterSet.Contains(atta.PipeName))
+                            continue;
+
+                        ParsedAttaSupportSpec parsed = AttaAutoSupportParser.ParseAtta(attaRepo, atta, 500.0, attaSerial++);
+                        Vec3D posL = xform.ApplyPoint(new Vec3D(atta.PositionMm.X, atta.PositionMm.Y, atta.PositionMm.Z));
+                        Vec3D dirL = xform.ApplyDirection(new Vec3D(atta.PipeDir.X, atta.PipeDir.Y, atta.PipeDir.Z));
+
+                        // Build a transformed clone so Description carries the exact post-transform pipe direction
+                        var xAtta = new ScannedAttaSupportItem
+                        {
+                            AttaRef = atta.AttaRef,
+                            AttaName = atta.AttaName,
+                            Stex = atta.Stex,
+                            PipeName = atta.PipeName,
+                            BranchName = atta.BranchName,
+                            LineClass = atta.LineClass,
+                            NpsSize = parsed.NpsSize,
+                            NominalBoreMm = atta.NominalBoreMm,
+                            PositionMm = new VfrPipeSupport.Core.Models.Vector3D(posL.X, posL.Y, posL.Z),
+                            PipeDir = new VfrPipeSupport.Core.Models.Vector3D(dirL.X, dirL.Y, dirL.Z)
+                        };
+
+                        int ptId = b.Add(string.Format("IFCCARTESIANPOINT(({0},{1},{2}))",
+                            IfcStepBuilder.F(posL.X), IfcStepBuilder.F(posL.Y), IfcStepBuilder.F(posL.Z - 60.0)));
+                        int placeId = b.Add(string.Format("IFCAXIS2PLACEMENT3D(#{0},#{1},#{2})", ptId, idDirZ, idDirX));
+                        int solidId = b.Add(string.Format("IFCEXTRUDEDAREASOLID(#{0},#{1},#{2},120.)", attaRectProf, placeId, idDirZ));
+                        b.Add(string.Format("IFCSTYLEDITEM(#{0},(#{1}),$)", solidId, attaStyleId));
+                        int repId = b.Add(string.Format("IFCSHAPEREPRESENTATION(#{0},'Body','SweptSolid',(#{1}))", idBodyCtx, solidId));
+                        int shapeId = b.Add(string.Format("IFCPRODUCTDEFINITIONSHAPE($,$,(#{0}))", repId));
+
+                        elemCounter++;
+                        string tagStr = string.IsNullOrEmpty(parsed.SupportTag) ? ("ATTA-" + elemCounter) : parsed.SupportTag;
+                        string descStr = AttaAutoSupportParser.FormatIfcAttaDescription(xAtta, parsed);
+                        int attaElemId = b.Add(string.Format("IFCBUILDINGELEMENTPROXY('{0}',#{1},'{2}','{3}','PDMS_ATTA_SUPPORT',#{4},#{5},'{6}',.ELEMENT.)",
+                            MakeIfcGuid("ATTA:" + elemCounter + ":" + tagStr), idOwnHist,
+                            EscapeStepString("ATTA: " + tagStr), EscapeStepString(descStr),
+                            idElementPlacement, shapeId, EscapeStepString(tagStr)));
+
+                        int storeyId;
+                        if (!zoneStoreyIds.TryGetValue(attaZoneKey, out storeyId))
+                        {
+                            storeyId = b.Add(string.Format("IFCBUILDINGSTOREY('{0}',#{1},'{2}','PDMS Support ATTA Markers',$,#{3},$,$,.ELEMENT.,{4})",
+                                MakeIfcGuid("ZONE:" + attaZoneKey), idOwnHist, EscapeStepString(attaZoneKey), idElementPlacement,
+                                IfcStepBuilder.F(xform.IsIdentity ? 0.0 : xform.TargetBaseElMm)));
+                            zoneStoreyIds[attaZoneKey] = storeyId;
+                            zoneElements[attaZoneKey] = new List<int>();
+                        }
+                        zoneElements[attaZoneKey].Add(attaElemId);
+
+                        // Emit Pset_PdmsSupportAtta for direct Revit parameter reading
+                        int ap1 = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('ATTA_SupportTag',$,IFCLABEL('{0}'),$)", EscapeStepString(tagStr)));
+                        int ap2 = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('SupportTypeCode',$,IFCLABEL('{0}'),$)", EscapeStepString(parsed.StandardCode)));
+                        int ap3 = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('SupportSubType',$,IFCLABEL('{0}'),$)", EscapeStepString(parsed.SubType)));
+                        int ap4 = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('PDMS_LineNumber',$,IFCLABEL('{0}'),$)", EscapeStepString(atta.PipeName ?? "")));
+                        int ap5 = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('LineClass',$,IFCLABEL('{0}'),$)", EscapeStepString(atta.LineClass ?? "")));
+                        int ap6 = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('PipeSize_NPS',$,IFCLABEL('{0}'),$)", EscapeStepString(parsed.NpsSize ?? "")));
+                        int ap7 = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('PipeBore_mm',$,IFCREAL({0}),$)", IfcStepBuilder.F(atta.NominalBoreMm)));
+                        int ap8 = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('PipeDir_X',$,IFCREAL({0}),$)", IfcStepBuilder.FN(dirL.X)));
+                        int ap9 = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('PipeDir_Y',$,IFCREAL({0}),$)", IfcStepBuilder.FN(dirL.Y)));
+                        int ap10 = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('PipeDir_Z',$,IFCREAL({0}),$)", IfcStepBuilder.FN(dirL.Z)));
+
+                        int apsetId = b.Add(string.Format("IFCPROPERTYSET('{0}',#{1},'Pset_PdmsSupportAtta',$,(#{2},#{3},#{4},#{5},#{6},#{7},#{8},#{9},#{10},#{11}))",
+                            MakeIfcGuid("APSET:" + elemCounter + ":" + tagStr), idOwnHist, ap1, ap2, ap3, ap4, ap5, ap6, ap7, ap8, ap9, ap10));
+                        b.Add(string.Format("IFCRELDEFINESBYPROPERTIES('{0}',#{1},$,$,(#{2}),#{3})",
+                            MakeIfcGuid("RELAPSET:" + elemCounter + ":" + tagStr), idOwnHist, attaElemId, apsetId));
+
+                        stats.ExportedAttaMarkers++;
+                        stats.ExportedElements++;
+                    }
                 }
 
                 // Link Storeys (Zones) to Building & Elements to Storeys

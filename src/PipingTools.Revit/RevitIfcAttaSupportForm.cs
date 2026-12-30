@@ -1,0 +1,475 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
+using System.Linq;
+using System.Windows.Forms;
+using Autodesk.Revit.Attributes;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.UI;
+using VfrPipeSupport.Core.Data;
+using VfrPipeSupport.Core.Engine;
+using VfrPipeSupport.UI;
+using ComboBox = System.Windows.Forms.ComboBox;
+using TaskDialog = Autodesk.Revit.UI.TaskDialog;
+using TextBox = System.Windows.Forms.TextBox;
+
+namespace PipingIso.Revit
+{
+    /// <summary>
+    /// Modern Revit Studio for Auto-Building Parametric Pipe Support Families (119 VFR Standards)
+    /// directly from PDMS ATTA Support Tags embedded inside linked/imported IFC files!
+    /// </summary>
+    public class RevitIfcAttaSupportForm : System.Windows.Forms.Form
+    {
+        private readonly Document _doc;
+        private readonly RevitHostUtmSummary _hostInfo;
+        private readonly StandardSupportRepository _repo = new StandardSupportRepository();
+        private readonly List<string> _allStdCodes = new List<string>();
+        private List<ParsedAttaSupportSpec> _specs = new List<ParsedAttaSupportSpec>();
+
+        private ComboBox _cmbSourceLink;
+        private NumericUpDown _numDefaultH;
+        private Label _lblStats;
+        private DataGridView _grid;
+
+        public IList<ParsedAttaSupportSpec> SelectedSpecsToBuild { get; private set; } = new List<ParsedAttaSupportSpec>();
+        public long SelectedLinkInstanceId
+        {
+            get
+            {
+                var item = _cmbSourceLink?.SelectedItem as RevitLinkSourceEntry;
+                return item != null ? item.LinkInstanceIdValue : -1;
+            }
+        }
+
+        public RevitIfcAttaSupportForm(Document doc, RevitHostUtmSummary hostInfo, long initialLinkInstanceId = 0)
+        {
+            _doc = doc;
+            _hostInfo = hostInfo ?? RevitIfcPipingPlanEngine.ReadHostUtmAndLinksFast(doc);
+
+            foreach (var std in _repo.GetAll())
+                _allStdCodes.Add(std.Code);
+            _allStdCodes.Sort(StringComparer.OrdinalIgnoreCase);
+
+            BuildUi(initialLinkInstanceId);
+        }
+
+        private void BuildUi(long initialLinkInstanceId)
+        {
+            Text = "Piping Tools — ساخت خودکار فمیلی‌های ساپورت در Revit از روی تگ‌های ATTA داخل IFC";
+            Size = new Size(1060, 680);
+            MinimumSize = new Size(920, 560);
+            StartPosition = FormStartPosition.CenterScreen;
+            Font = new Font("Segoe UI", 9F);
+            BackColor = VfrBrandingBar.CanvasLight;
+
+            // ================= HEADER =================
+            var header = new System.Windows.Forms.Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 64,
+                BackColor = VfrBrandingBar.SlateDark,
+                Padding = new Padding(16, 8, 16, 8)
+            };
+            header.Paint += (s, e) =>
+            {
+                using (var p = new Pen(VfrBrandingBar.AccentGreen, 3))
+                    e.Graphics.DrawLine(p, 0, header.Height - 2, header.Width, header.Height - 2);
+            };
+            header.Controls.Add(new Label
+            {
+                Text = "ساخت خودکار ساپورت‌های پارامتریک در Revit از روی تگ‌های ATTA (خروجی IFC از PDMS)",
+                ForeColor = System.Drawing.Color.White,
+                Font = new Font("Segoe UI", 11.2F, FontStyle.Bold),
+                AutoSize = true,
+                Location = new System.Drawing.Point(16, 8)
+            });
+            header.Controls.Add(new Label
+            {
+                Text = "خواندن تگ‌های ATTA از فایل IFC لینک‌شده (با مختصات دقیق UTM و تراز اعمالی) و جایگذاری خودکار فمیلی‌های ۱۱٩ تیپ استاندارد VFR",
+                ForeColor = System.Drawing.Color.FromArgb(167, 243, 208),
+                Font = new Font("Segoe UI", 8.4F),
+                AutoSize = true,
+                Location = new System.Drawing.Point(17, 36)
+            });
+
+            // ================= TOP CONTROLS CARD =================
+            var topCard = new System.Windows.Forms.Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 82,
+                BackColor = System.Drawing.Color.White,
+                Padding = new Padding(14, 10, 14, 8)
+            };
+            topCard.Paint += (s, e) =>
+            {
+                using (var p = new Pen(VfrBrandingBar.BorderSubtle, 1))
+                    e.Graphics.DrawLine(p, 0, topCard.Height - 1, topCard.Width, topCard.Height - 1);
+            };
+
+            var lblSrc = new Label
+            {
+                Text = "منبع لینک IFC:",
+                AutoSize = true,
+                Location = new System.Drawing.Point(14, 15),
+                Font = new Font("Segoe UI", 8.6F, FontStyle.Bold),
+                ForeColor = VfrBrandingBar.SlateMid
+            };
+            _cmbSourceLink = new ComboBox
+            {
+                Location = new System.Drawing.Point(110, 12),
+                Width = 390,
+                DropDownWidth = 520,
+                DropDownStyle = ComboBoxStyle.DropDownList
+            };
+            foreach (var src in _hostInfo.AvailableSources)
+                _cmbSourceLink.Items.Add(src);
+
+            int selIdx = 0;
+            if (initialLinkInstanceId != 0)
+            {
+                for (int i = 0; i < _cmbSourceLink.Items.Count; i++)
+                {
+                    if (_cmbSourceLink.Items[i] is RevitLinkSourceEntry entry && entry.LinkInstanceIdValue == initialLinkInstanceId)
+                    {
+                        selIdx = i;
+                        break;
+                    }
+                }
+            }
+            if (_cmbSourceLink.Items.Count > 0)
+                _cmbSourceLink.SelectedIndex = selIdx;
+
+            var lblDefH = new Label
+            {
+                Text = "ارتفاع پیش‌فرض H (mm):",
+                AutoSize = true,
+                Location = new System.Drawing.Point(512, 15),
+                Font = new Font("Segoe UI", 8.4F, FontStyle.Bold),
+                ForeColor = VfrBrandingBar.SlateMid
+            };
+            _numDefaultH = new NumericUpDown
+            {
+                Location = new System.Drawing.Point(654, 12),
+                Width = 78,
+                Minimum = 100,
+                Maximum = 6000,
+                Increment = 50,
+                Value = 500
+            };
+
+            var btnScan = new Button
+            {
+                Text = "↻ اسکن تگ‌های ATTA از IFC",
+                Location = new System.Drawing.Point(746, 10),
+                Width = 210,
+                Height = 30
+            };
+            VfrBrandingBar.StyleModernButton(btnScan, VfrBrandingBar.AccentBlue, System.Drawing.Color.White, true);
+            btnScan.Click += (s, e) => RunScan();
+
+            _lblStats = new Label
+            {
+                AutoSize = true,
+                Location = new System.Drawing.Point(14, 51),
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = System.Drawing.Color.FromArgb(30, 64, 175),
+                Text = "لینک IFC مورد نظر را انتخاب و «اسکن تگ‌های ATTA از IFC» را کلیک کنید (تمام تگ‌های صادرشده از PDMS شناسایی می‌شوند)."
+            };
+
+            topCard.Controls.AddRange(new System.Windows.Forms.Control[]
+            {
+                lblSrc, _cmbSourceLink, lblDefH, _numDefaultH, btnScan, _lblStats
+            });
+
+            // ================= DATA GRID =================
+            var gridPanel = new System.Windows.Forms.Panel
+            {
+                Dock = DockStyle.Fill,
+                Padding = new Padding(14, 8, 14, 6),
+                BackColor = VfrBrandingBar.CanvasLight
+            };
+
+            _grid = new DataGridView
+            {
+                Dock = DockStyle.Fill,
+                AllowUserToAddRows = false,
+                AllowUserToDeleteRows = false,
+                RowHeadersVisible = false,
+                SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+                BackgroundColor = System.Drawing.Color.White,
+                BorderStyle = BorderStyle.FixedSingle,
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+                ColumnHeadersHeight = 30
+            };
+            _grid.EnableHeadersVisualStyles = false;
+            _grid.ColumnHeadersDefaultCellStyle.BackColor = VfrBrandingBar.SlateMid;
+            _grid.ColumnHeadersDefaultCellStyle.ForeColor = System.Drawing.Color.White;
+            _grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+
+            _grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "ColBuild", HeaderText = "ساخت", FillWeight = 38 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColTag", HeaderText = "تگ ATTA / شماره ساپورت", FillWeight = 130 });
+
+            var colStd = new DataGridViewComboBoxColumn
+            {
+                Name = "ColStd",
+                HeaderText = "تیپ استاندارد",
+                FillWeight = 72,
+                FlatStyle = FlatStyle.Flat
+            };
+            foreach (string code in _allStdCodes) colStd.Items.Add(code);
+            _grid.Columns.Add(colStd);
+
+            var colSub = new DataGridViewComboBoxColumn
+            {
+                Name = "ColSub",
+                HeaderText = "زیرتیپ",
+                FillWeight = 46,
+                FlatStyle = FlatStyle.Flat
+            };
+            colSub.Items.AddRange("A", "B", "C", "D");
+            _grid.Columns.Add(colSub);
+
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColNps", HeaderText = "سایز", FillWeight = 50 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColH", HeaderText = "ارتفاع H (mm)", FillWeight = 66 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColRot", HeaderText = "چرخش °", FillWeight = 50 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColLine", HeaderText = "شماره خط (Line)", FillWeight = 115, ReadOnly = true });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColPos", HeaderText = "مختصات Revit (m)", FillWeight = 120, ReadOnly = true });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColStatus", HeaderText = "وضعیت تشخیص", FillWeight = 155, ReadOnly = true });
+            _grid.DataError += (s, e) => { e.ThrowException = false; };
+
+            gridPanel.Controls.Add(_grid);
+
+            // ================= FOOTER ACTIONS =================
+            var footer = new System.Windows.Forms.Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 52,
+                BackColor = System.Drawing.Color.White,
+                Padding = new Padding(14, 9, 14, 9)
+            };
+            footer.Paint += (s, e) =>
+            {
+                using (var p = new Pen(VfrBrandingBar.BorderSubtle, 1))
+                    e.Graphics.DrawLine(p, 0, 0, footer.Width, 0);
+            };
+
+            var btnSelRecognized = new Button { Text = "انتخاب شناسایی‌شده‌ها", Location = new System.Drawing.Point(14, 10), Width = 148, Height = 30 };
+            VfrBrandingBar.StyleSecondaryButton(btnSelRecognized);
+            btnSelRecognized.Click += (s, e) => SetSelectionMode(true, true);
+
+            var btnSelAll = new Button { Text = "انتخاب همه", Location = new System.Drawing.Point(168, 10), Width = 92, Height = 30 };
+            VfrBrandingBar.StyleSecondaryButton(btnSelAll);
+            btnSelAll.Click += (s, e) => SetSelectionMode(true, false);
+
+            var btnSelNone = new Button { Text = "عدم انتخاب", Location = new System.Drawing.Point(266, 10), Width = 92, Height = 30 };
+            VfrBrandingBar.StyleSecondaryButton(btnSelNone);
+            btnSelNone.Click += (s, e) => SetSelectionMode(false, false);
+
+            var btnBuild = new Button
+            {
+                Text = "» ساخت خودکار فمیلی‌های ساپورت در Revit",
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                Location = new System.Drawing.Point(650, 8),
+                Width = 286,
+                Height = 34
+            };
+            VfrBrandingBar.StyleModernButton(btnBuild, VfrBrandingBar.AccentGreen, System.Drawing.Color.White, true);
+            btnBuild.Click += OnBuildClick;
+
+            var btnClose = new Button
+            {
+                Text = "بستن",
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                Location = new System.Drawing.Point(944, 8),
+                Width = 84,
+                Height = 34
+            };
+            VfrBrandingBar.StyleSecondaryButton(btnClose);
+            btnClose.Click += (s, e) => { DialogResult = DialogResult.Cancel; Close(); };
+
+            footer.Controls.AddRange(new System.Windows.Forms.Control[]
+            {
+                btnSelRecognized, btnSelAll, btnSelNone, btnBuild, btnClose
+            });
+
+            var sponsorBar = VfrBrandingBar.CreateSponsorFooterBar();
+
+            Controls.Add(gridPanel);
+            Controls.Add(topCard);
+            Controls.Add(header);
+            Controls.Add(footer);
+            Controls.Add(sponsorBar);
+
+            Shown += (s, e) => RunScan();
+        }
+
+        private void RunScan()
+        {
+            Cursor = Cursors.WaitCursor;
+            try
+            {
+                var res = RevitIfcAttaSupportEngine.ScanSelectedSourceForIfcAttas(
+                    _doc, SelectedLinkInstanceId, (double)_numDefaultH.Value);
+                _specs = res.Specs;
+                BindGrid();
+
+                if (res.TotalAttasFound == 0)
+                {
+                    _lblStats.ForeColor = System.Drawing.Color.FromArgb(180, 83, 9);
+                    _lblStats.Text = "هیچ تگ ATTA در منبع انتخابی یافت نشد — مطمئن شوید هنگام خروجی IFC در PDMS گزینه «شامل تگ‌های ATTA ساپورت» فعال بوده باشد.";
+                }
+                else
+                {
+                    _lblStats.ForeColor = System.Drawing.Color.FromArgb(21, 128, 61);
+                    _lblStats.Text = string.Format(CultureInfo.InvariantCulture,
+                        "منبع: {0} | مجموع ATTA یافت‌شده: {1} | تیپ استاندارد شناسایی‌شده: {2} | قبلاً ساخته‌شده: {3}",
+                        res.SourceLabel, res.TotalAttasFound, res.RecognizedCount, res.AlreadyBuiltCount);
+                }
+            }
+            catch (Exception ex)
+            {
+                _lblStats.ForeColor = System.Drawing.Color.Crimson;
+                _lblStats.Text = "خطا در اسکن IFC: " + ex.Message;
+            }
+            finally
+            {
+                Cursor = Cursors.Default;
+            }
+        }
+
+        private void BindGrid()
+        {
+            _grid.Rows.Clear();
+            for (int i = 0; i < _specs.Count; i++)
+            {
+                var sp = _specs[i];
+                var src = sp.SourceAtta ?? new ScannedAttaSupportItem();
+                string stdVal = _allStdCodes.Contains(sp.StandardCode) ? sp.StandardCode : "S1";
+                string subVal = (sp.SubType == "B" || sp.SubType == "C" || sp.SubType == "D") ? sp.SubType : "A";
+                string posTxt = string.Format(CultureInfo.InvariantCulture,
+                    "X={0:0.00}, Y={1:0.00}, Z={2:0.00}",
+                    src.PositionMm.X / 1000.0, src.PositionMm.Y / 1000.0, src.PositionMm.Z / 1000.0);
+
+                int r = _grid.Rows.Add(
+                    sp.Selected,
+                    sp.SupportTag,
+                    stdVal,
+                    subVal,
+                    sp.NpsSize,
+                    sp.HeightHMm.ToString("0", CultureInfo.InvariantCulture),
+                    sp.RotationDeg.ToString("0", CultureInfo.InvariantCulture),
+                    src.PipeName,
+                    posTxt,
+                    sp.ParseNote);
+
+                if (src.AlreadyHasSupport)
+                    _grid.Rows[r].DefaultCellStyle.BackColor = System.Drawing.Color.FromArgb(241, 245, 249);
+                else if (sp.IsRecognized)
+                    _grid.Rows[r].DefaultCellStyle.BackColor = System.Drawing.Color.FromArgb(240, 253, 244);
+                else
+                    _grid.Rows[r].DefaultCellStyle.BackColor = System.Drawing.Color.FromArgb(255, 251, 235);
+            }
+        }
+
+        private void SetSelectionMode(bool check, bool recognizedNewOnly)
+        {
+            for (int i = 0; i < _grid.Rows.Count && i < _specs.Count; i++)
+            {
+                bool val = check;
+                if (recognizedNewOnly)
+                    val = _specs[i].IsRecognized && (_specs[i].SourceAtta == null || !_specs[i].SourceAtta.AlreadyHasSupport);
+                _grid.Rows[i].Cells[0].Value = val;
+            }
+        }
+
+        private void OnBuildClick(object sender, EventArgs e)
+        {
+            _grid.EndEdit();
+            var list = new List<ParsedAttaSupportSpec>();
+            for (int i = 0; i < _grid.Rows.Count && i < _specs.Count; i++)
+            {
+                var row = _grid.Rows[i];
+                bool sel = row.Cells[0].Value is bool b && b;
+                if (!sel) continue;
+
+                var sp = _specs[i];
+                sp.Selected = true;
+                sp.SupportTag = (row.Cells[1].Value ?? sp.SupportTag).ToString().Trim();
+                sp.StandardCode = (row.Cells[2].Value ?? sp.StandardCode).ToString().Trim().ToUpperInvariant();
+                sp.SubType = (row.Cells[3].Value ?? "A").ToString().Trim().ToUpperInvariant();
+                sp.NpsSize = (row.Cells[4].Value ?? sp.NpsSize).ToString().Trim();
+                if (double.TryParse((row.Cells[5].Value ?? "500").ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double h) && h >= 50.0)
+                    sp.HeightHMm = h;
+                if (double.TryParse((row.Cells[6].Value ?? "0").ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double rot))
+                    sp.RotationDeg = rot;
+
+                var sz = PipeSizeTable.FromNps(sp.NpsSize);
+                if (sz != null)
+                {
+                    sp.NpsSize = sz.Nps;
+                    sp.PipeOdMm = sz.OdMm;
+                }
+                list.Add(sp);
+            }
+
+            if (list.Count == 0)
+            {
+                MessageBox.Show("لطفاً حداقل یک ردیف ATTA را برای ساخت انتخاب کنید.", "ساخت خودکار ساپورت",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            SelectedSpecsToBuild = list;
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+    }
+
+    [Transaction(TransactionMode.Manual)]
+    public class RevitIfcAttaSupportCommand : IExternalCommand
+    {
+        public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
+        {
+            try
+            {
+                UIDocument uidoc = commandData.Application.ActiveUIDocument;
+                if (uidoc == null || uidoc.Document == null)
+                {
+                    TaskDialog.Show("Piping Tools — Auto-Build Supports from IFC ATTA", "لطفاً ابتدا یک پروژه Revit را باز کنید.");
+                    return Result.Cancelled;
+                }
+
+                return RunInteractiveAutoBuild(uidoc, 0);
+            }
+            catch (Exception ex)
+            {
+                string detail = string.IsNullOrWhiteSpace(ex.Message)
+                    ? ex.ToString()
+                    : (ex.GetType().Name + ": " + ex.Message + "\r\n\r\n" + ex.StackTrace);
+                message = detail;
+                TaskDialog.Show("Piping Tools — Auto-Build Supports Error", detail);
+                return Result.Failed;
+            }
+        }
+
+        public static Result RunInteractiveAutoBuild(UIDocument uidoc, long initialLinkInstanceId)
+        {
+            var hostInfo = RevitIfcPipingPlanEngine.ReadHostUtmAndLinksFast(uidoc.Document);
+            using (var dlg = new RevitIfcAttaSupportForm(uidoc.Document, hostInfo, initialLinkInstanceId))
+            {
+                if (dlg.ShowDialog() != DialogResult.OK || dlg.SelectedSpecsToBuild.Count == 0)
+                    return Result.Cancelled;
+
+                int created, failed;
+                string statusMsg;
+                RevitIfcAttaSupportEngine.BatchBuildRevitSupportsFromAttas(
+                    uidoc, dlg.SelectedSpecsToBuild, out created, out failed, out statusMsg);
+
+                TaskDialog.Show("Piping Tools — Auto-Build Supports from IFC ATTA", statusMsg);
+                return Result.Succeeded;
+            }
+        }
+    }
+}
