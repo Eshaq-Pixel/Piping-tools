@@ -41,6 +41,7 @@ namespace PipingIso.Revit
         private Button _btnRangeReport;
         private Label _lblStats;
         private DataGridView _grid;
+        private TextBox _txtSearch;
 
         public IList<ParsedAttaSupportSpec> SelectedSpecsToBuild { get; private set; } = new List<ParsedAttaSupportSpec>();
         public long SelectedLinkInstanceId
@@ -67,8 +68,8 @@ namespace PipingIso.Revit
         private void BuildUi(long initialLinkInstanceId)
         {
             Text = "Piping Tools — ساخت خودکار فمیلی‌های ساپورت در Revit از روی تگ‌های ATTA داخل IFC";
-            Size = new Size(1060, 680);
-            MinimumSize = new Size(920, 560);
+            Size = new Size(1080, 700);
+            MinimumSize = new Size(980, 580);
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Segoe UI", 9F);
             BackColor = VfrBrandingBar.CanvasLight;
@@ -107,9 +108,9 @@ namespace PipingIso.Revit
             var topCard = new System.Windows.Forms.Panel
             {
                 Dock = DockStyle.Top,
-                Height = 114,
+                Height = 142,
                 BackColor = System.Drawing.Color.White,
-                Padding = new Padding(14, 10, 14, 8)
+                Padding = new Padding(14, 10, 14, 6)
             };
             topCard.Paint += (s, e) =>
             {
@@ -263,10 +264,25 @@ namespace PipingIso.Revit
             };
             _numFallbackFloorM.ValueChanged += (s, e) => ReapplySmartOptimization();
 
+            var lblSearch = new Label
+            {
+                Text = "فیلتر لاین / تگ / تیپ:",
+                AutoSize = true,
+                Location = new System.Drawing.Point(14, 82),
+                Font = new Font("Segoe UI", 8.3F, FontStyle.Bold),
+                ForeColor = VfrBrandingBar.SlateMid
+            };
+            _txtSearch = new TextBox
+            {
+                Location = new System.Drawing.Point(132, 79),
+                Width = 260
+            };
+            _txtSearch.TextChanged += (s, e) => ApplySearchFilter();
+
             _lblStats = new Label
             {
                 AutoSize = true,
-                Location = new System.Drawing.Point(14, 82),
+                Location = new System.Drawing.Point(14, 112),
                 Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
                 ForeColor = System.Drawing.Color.FromArgb(30, 64, 175),
                 Text = "لینک IFC مورد نظر را انتخاب و «اسکن تگ‌های ATTA از IFC» را کلیک کنید (تمام تگ‌های صادرشده از PDMS شناسایی می‌شوند)."
@@ -276,7 +292,7 @@ namespace PipingIso.Revit
             {
                 lblSrc, _cmbSourceLink, lblDefH, _numDefaultH, btnScan,
                 _chkGroupParallel, lblGap, _numMaxPipeGapCm, _chkAutoPortal, _chkAutoHeight, _chkFallbackFloor, _numFallbackFloorM,
-                _lblStats
+                lblSearch, _txtSearch, _lblStats
             });
 
             // ================= DATA GRID =================
@@ -342,9 +358,9 @@ namespace PipingIso.Revit
             var footer = new System.Windows.Forms.Panel
             {
                 Dock = DockStyle.Bottom,
-                Height = 52,
+                Height = 56,
                 BackColor = System.Drawing.Color.White,
-                Padding = new Padding(14, 9, 14, 9)
+                Padding = new Padding(12, 9, 12, 9)
             };
             footer.Paint += (s, e) =>
             {
@@ -352,24 +368,24 @@ namespace PipingIso.Revit
                     e.Graphics.DrawLine(p, 0, 0, footer.Width, 0);
             };
 
-            var btnSelRecognized = new Button { Text = "انتخاب شناسایی‌شده‌ها", Location = new System.Drawing.Point(14, 10), Width = 148, Height = 30 };
+            var btnSelRecognized = new Button { Text = "انتخاب شناسایی‌شده‌ها", Location = new System.Drawing.Point(12, 11), Width = 140, Height = 32 };
             VfrBrandingBar.StyleSecondaryButton(btnSelRecognized);
             btnSelRecognized.Click += (s, e) => SetSelectionMode(true, true);
 
-            var btnSelAll = new Button { Text = "انتخاب همه", Location = new System.Drawing.Point(168, 10), Width = 92, Height = 30 };
+            var btnSelAll = new Button { Text = "انتخاب همه", Location = new System.Drawing.Point(158, 11), Width = 84, Height = 32 };
             VfrBrandingBar.StyleSecondaryButton(btnSelAll);
             btnSelAll.Click += (s, e) => SetSelectionMode(true, false);
 
-            var btnSelNone = new Button { Text = "عدم انتخاب", Location = new System.Drawing.Point(266, 10), Width = 92, Height = 30 };
+            var btnSelNone = new Button { Text = "عدم انتخاب", Location = new System.Drawing.Point(248, 11), Width = 84, Height = 32 };
             VfrBrandingBar.StyleSecondaryButton(btnSelNone);
             btnSelNone.Click += (s, e) => SetSelectionMode(false, false);
 
             _btnRangeReport = new Button
             {
                 Text = "✓ کنترل رنج استاندارد (0)",
-                Location = new System.Drawing.Point(366, 10),
-                Width = 188,
-                Height = 30
+                Location = new System.Drawing.Point(338, 11),
+                Width = 176,
+                Height = 32
             };
             VfrBrandingBar.StyleSecondaryButton(_btnRangeReport);
             _btnRangeReport.Click += (s, e) => ShowRangeComplianceReportDialog();
@@ -377,10 +393,9 @@ namespace PipingIso.Revit
             var btnBuild = new Button
             {
                 Text = "» ساخت خودکار فمیلی‌های ساپورت در Revit",
-                Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Location = new System.Drawing.Point(650, 8),
                 Width = 286,
-                Height = 34
+                Height = 36,
+                Font = new Font("Segoe UI", 9.0F, FontStyle.Bold)
             };
             VfrBrandingBar.StyleModernButton(btnBuild, VfrBrandingBar.AccentGreen, System.Drawing.Color.White, true);
             btnBuild.Click += OnBuildClick;
@@ -388,18 +403,26 @@ namespace PipingIso.Revit
             var btnClose = new Button
             {
                 Text = "بستن",
-                Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Location = new System.Drawing.Point(944, 8),
-                Width = 84,
-                Height = 34
+                Width = 78,
+                Height = 36
             };
             VfrBrandingBar.StyleSecondaryButton(btnClose);
             btnClose.Click += (s, e) => { DialogResult = DialogResult.Cancel; Close(); };
+
+            // Dynamic resize layout (never pushed off-screen regardless of DPI or Form width!)
+            Action layoutFooter = () =>
+            {
+                int w = footer.ClientSize.Width;
+                btnClose.Location = new System.Drawing.Point(Math.Max(520, w - btnClose.Width - 12), 10);
+                btnBuild.Location = new System.Drawing.Point(Math.Max(520, btnClose.Left - btnBuild.Width - 8), 10);
+            };
+            footer.Resize += (s, e) => layoutFooter();
 
             footer.Controls.AddRange(new System.Windows.Forms.Control[]
             {
                 btnSelRecognized, btnSelAll, btnSelNone, _btnRangeReport, btnBuild, btnClose
             });
+            layoutFooter();
 
             var sponsorBar = VfrBrandingBar.CreateSponsorFooterBar();
 
@@ -532,12 +555,33 @@ namespace PipingIso.Revit
                 else
                     _grid.Rows[r].DefaultCellStyle.BackColor = System.Drawing.Color.FromArgb(255, 251, 235);
             }
+            ApplySearchFilter();
+        }
+
+        private void ApplySearchFilter()
+        {
+            if (_grid == null) return;
+            string q = (_txtSearch?.Text ?? "").Trim();
+            for (int i = 0; i < _grid.Rows.Count && i < _specs.Count; i++)
+            {
+                if (string.IsNullOrEmpty(q))
+                {
+                    _grid.Rows[i].Visible = true;
+                }
+                else
+                {
+                    var sp = _specs[i];
+                    string hay = (sp.SupportTag ?? "") + " " + (sp.StandardCode ?? "") + " " + (sp.SourceAtta?.PipeName ?? "") + " " + (sp.ParseNote ?? "");
+                    _grid.Rows[i].Visible = hay.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+            }
         }
 
         private void SetSelectionMode(bool check, bool recognizedNewOnly)
         {
             for (int i = 0; i < _grid.Rows.Count && i < _specs.Count; i++)
             {
+                if (!_grid.Rows[i].Visible) continue;
                 bool val = check;
                 if (recognizedNewOnly)
                     val = _specs[i].IsRecognized && (_specs[i].SourceAtta == null || !_specs[i].SourceAtta.AlreadyHasSupport);

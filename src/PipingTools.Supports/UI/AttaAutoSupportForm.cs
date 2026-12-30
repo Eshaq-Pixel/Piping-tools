@@ -324,10 +324,8 @@ namespace VfrPipeSupport.UI
             _btnRangeReport = new Button
             {
                 Text = "گزارش رنج استاندارد (0)",
-                Location = new Point(footer.Width - 586, 12),
                 Width = 188,
                 Height = 40,
-                Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
                 Font = new Font("Segoe UI", 8.5F, FontStyle.Bold)
             };
             VfrBrandingBar.StyleSecondaryButton(_btnRangeReport);
@@ -336,10 +334,8 @@ namespace VfrPipeSupport.UI
             var btnBuild = new Button
             {
                 Text = "» ساخت خودکار ساپورت‌های انتخابی در PDMS",
-                Location = new Point(footer.Width - 388, 12),
                 Width = 274,
                 Height = 40,
-                Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
                 Font = new Font("Segoe UI", 9.2F, FontStyle.Bold)
             };
             VfrBrandingBar.StyleModernButton(btnBuild, VfrBrandingBar.AccentGreen, Color.White, true);
@@ -348,15 +344,23 @@ namespace VfrPipeSupport.UI
             var btnClose = new Button
             {
                 Text = "بستن",
-                Location = new Point(footer.Width - 104, 12),
-                Width = 90,
-                Height = 40,
-                Anchor = AnchorStyles.Bottom | AnchorStyles.Right
+                Width = 86,
+                Height = 40
             };
             VfrBrandingBar.StyleSecondaryButton(btnClose);
             btnClose.Click += (s, e) => Close();
 
+            Action layoutPdmsFooter = () =>
+            {
+                int w = footer.ClientSize.Width;
+                btnClose.Location = new Point(Math.Max(420, w - btnClose.Width - 12), 12);
+                btnBuild.Location = new Point(Math.Max(220, btnClose.Left - btnBuild.Width - 8), 12);
+                _btnRangeReport.Location = new Point(Math.Max(14, btnBuild.Left - _btnRangeReport.Width - 8), 12);
+            };
+            footer.Resize += (s, e) => layoutPdmsFooter();
+
             footer.Controls.AddRange(new Control[] { _lblStatus, _btnRangeReport, btnBuild, btnClose });
+            layoutPdmsFooter();
 
             var sponsorBar = VfrBrandingBar.CreateSponsorFooterBar();
 
