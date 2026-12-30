@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
 using System.Globalization;
 using System.Linq;
+using System.Windows.Forms;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using PipingIso.Core.PipingPlan;
@@ -9,6 +12,7 @@ using VfrPipeSupport.Core.Data;
 using VfrPipeSupport.Core.Engine;
 using VfrPipeSupport.Core.Models;
 using VfrPipeSupport.Revit;
+using VfrPipeSupport.UI;
 
 namespace PipingIso.Revit
 {
@@ -376,59 +380,78 @@ namespace PipingIso.Revit
             var cfg = new SupportConfig();
             var createdIds = new List<ElementId>();
             var firstErrors = new List<string>();
+            var activeSpecs = specs.Where(s => s != null && s.Selected).ToList();
+            int total = activeSpecs.Count;
+            bool userCancelled = false;
 
-            using (var tg = new TransactionGroup(doc, "PipingTools: Auto-Build Pipe Supports from IFC ATTAs"))
+            using (var progForm = new RevitBatchSupportProgressForm(total))
             {
-                tg.Start();
+                progForm.Show();
+                Application.DoEvents();
+                var sw = Stopwatch.StartNew();
 
-                for (int i = 0; i < specs.Count; i++)
+                using (var tg = new TransactionGroup(doc, "PipingTools: Auto-Build Pipe Supports from IFC ATTAs"))
                 {
-                    ParsedAttaSupportSpec spec = specs[i];
-                    if (spec == null || !spec.Selected) continue;
+                    tg.Start();
 
-                    try
+                    for (int i = 0; i < total; i++)
                     {
-                        SupportBuildRequest req = AttaAutoSupportParser.BuildSupportRequest(repo, spec, "Pipe Supports", false);
-                        SupportBuildResult res = builder.Build(req, cfg, false);
-
-                        int solidCount;
-                        string rfaPath;
-                        FamilyInstance fi = RevitFamilyEngine.PlaceOrUpdateSupportFamilyInstance(
-                            doc, req, res, null, out solidCount, out rfaPath);
-
-                        if (fi != null)
+                        if (progForm.CancelRequested)
                         {
-                            createdIds.Add(fi.Id);
-                            createdCount++;
-                            continue;
+                            userCancelled = true;
+                            break;
                         }
 
-                        // Rare fallback: colored DirectShape if Family creation failed
-                        ElementId dsId = CreateFallbackDirectShape(doc, req, res);
-                        if (dsId != ElementId.InvalidElementId)
+                        ParsedAttaSupportSpec spec = activeSpecs[i];
+                        progForm.UpdateProgress(i + 1, total, spec.SupportTag, spec.StandardCode, createdCount, failedCount, sw.Elapsed);
+                        Application.DoEvents();
+
+                        try
                         {
-                            createdIds.Add(dsId);
-                            createdCount++;
+                            SupportBuildRequest req = AttaAutoSupportParser.BuildSupportRequest(repo, spec, "Pipe Supports", false);
+                            SupportBuildResult res = builder.Build(req, cfg, false);
+
+                            int solidCount;
+                            string rfaPath;
+                            FamilyInstance fi = RevitFamilyEngine.PlaceOrUpdateSupportFamilyInstance(
+                                doc, req, res, null, out solidCount, out rfaPath);
+
+                            if (fi != null)
+                            {
+                                createdIds.Add(fi.Id);
+                                createdCount++;
+                                continue;
+                            }
+
+                            // Rare fallback: colored DirectShape if Family creation failed
+                            ElementId dsId = CreateFallbackDirectShape(doc, req, res);
+                            if (dsId != ElementId.InvalidElementId)
+                            {
+                                createdIds.Add(dsId);
+                                createdCount++;
+                            }
+                            else
+                            {
+                                failedCount++;
+                                if (firstErrors.Count < 4)
+                                    firstErrors.Add(spec.SupportTag + " (" + spec.StandardCode + "): No 3D solids generated");
+                            }
                         }
-                        else
+                        catch (Exception ex)
                         {
                             failedCount++;
                             if (firstErrors.Count < 4)
-                                firstErrors.Add(spec.SupportTag + " (" + spec.StandardCode + "): No 3D solids generated");
+                                firstErrors.Add(spec.SupportTag + ": " + ex.Message);
                         }
                     }
-                    catch (Exception ex)
-                    {
-                        failedCount++;
-                        if (firstErrors.Count < 4)
-                            firstErrors.Add(spec.SupportTag + ": " + ex.Message);
-                    }
+
+                    if (createdCount > 0)
+                        tg.Assimilate();
+                    else
+                        tg.RollBack();
                 }
 
-                if (createdCount > 0)
-                    tg.Assimilate();
-                else
-                    tg.RollBack();
+                progForm.Close();
             }
 
             if (createdIds.Count > 0)
@@ -437,11 +460,14 @@ namespace PipingIso.Revit
             }
 
             statusMessage = string.Format(CultureInfo.InvariantCulture,
-                "ساخت خودکار ساپورت‌ها از تگ‌های ATTA داخل IFC به پایان رسید:\r\n" +
-                "• تعداد فمیلی ساپورت پارامتریک ساخته‌شده در Revit: {0}\r\n" +
-                "• موارد خطا: {1}\r\n" +
-                "• تمام ساپورت‌ها دارای پارامترهای VFR_* قابل ویرایش در Properties بوده و با یک بار Ctrl+Z قابل بازگشت هستند.",
-                createdCount, failedCount);
+                "{0}:\r\n" +
+                "• تعداد فمیلی ساپورت پارامتریک ساخته‌شده در Revit: {1} از {2}\r\n" +
+                "• موارد خطا: {3}\r\n" +
+                "• هشدارهای تکراری Mark به‌طور خودکار مدیریت شدند و تمام ساپورت‌ها با یک بار Ctrl+Z قابل بازگشت هستند.",
+                userCancelled
+                    ? "عملیات ساخت ساپورت توسط کاربر متوقف شد (ساپورت‌های ساخته‌شده تا این لحظه حفظ شدند)"
+                    : "ساخت خودکار ساپورت‌ها از تگ‌های ATTA داخل IFC به پایان رسید",
+                createdCount, total, failedCount);
 
             if (firstErrors.Count > 0)
                 statusMessage += "\r\n\r\nجزئیات خطاها:\r\n- " + string.Join("\r\n- ", firstErrors);
@@ -454,6 +480,10 @@ namespace PipingIso.Revit
             using (var tx = new Transaction(doc, "VFR Pipe Support (Fallback): " + res.SupportTag))
             {
                 tx.Start();
+                FailureHandlingOptions fho = tx.GetFailureHandlingOptions();
+                fho.SetFailuresPreprocessor(new VfrSilentWarningPreprocessor());
+                fho.SetClearAfterRollback(true);
+                tx.SetFailureHandlingOptions(fho);
                 var solids = RevitSolidFactory.BuildSolids(res.Elements, (RevitMaterialPalette)null);
                 if (solids == null || solids.Count == 0)
                 {
@@ -647,6 +677,116 @@ namespace PipingIso.Revit
                 catch { }
             }
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Live top-most Progress Bar dialog with ETA and Cancel button shown while Revit batch-builds
+    /// Parametric Pipe Support Families from IFC ATTA tags.
+    /// </summary>
+    internal sealed class RevitBatchSupportProgressForm : System.Windows.Forms.Form
+    {
+        private readonly ProgressBar _bar;
+        private readonly Label _lblTitle;
+        private readonly Label _lblCurrent;
+        private readonly Label _lblStats;
+        private readonly Button _btnCancel;
+
+        public bool CancelRequested { get; private set; }
+
+        public RevitBatchSupportProgressForm(int totalCount)
+        {
+            Text = "Piping Tools — در حال ساخت خودکار ساپورت‌ها در Revit";
+            Size = new Size(540, 198);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ControlBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            TopMost = true;
+            Font = new Font("Segoe UI", 9F);
+            BackColor = System.Drawing.Color.White;
+
+            var hdr = new System.Windows.Forms.Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 40,
+                BackColor = VfrBrandingBar.SlateDark
+            };
+            _lblTitle = new Label
+            {
+                Text = string.Format(CultureInfo.InvariantCulture, "ساخت خودکار {0} فمیلی ساپورت پارامتریک در Revit...", totalCount),
+                ForeColor = System.Drawing.Color.White,
+                Font = new Font("Segoe UI", 9.6F, FontStyle.Bold),
+                AutoSize = true,
+                Location = new System.Drawing.Point(14, 10)
+            };
+            hdr.Controls.Add(_lblTitle);
+
+            _lblCurrent = new Label
+            {
+                Text = "در حال آماده‌سازی...",
+                AutoSize = true,
+                Location = new System.Drawing.Point(16, 52),
+                Font = new Font("Segoe UI", 8.8F, FontStyle.Bold),
+                ForeColor = System.Drawing.Color.FromArgb(30, 64, 175)
+            };
+
+            _bar = new ProgressBar
+            {
+                Location = new System.Drawing.Point(16, 78),
+                Size = new Size(490, 24),
+                Minimum = 0,
+                Maximum = Math.Max(1, totalCount),
+                Style = ProgressBarStyle.Continuous
+            };
+
+            _lblStats = new Label
+            {
+                Text = "0% | ساخته شده: 0 | خطا: 0",
+                AutoSize = true,
+                Location = new System.Drawing.Point(16, 110),
+                Font = new Font("Segoe UI", 8.4F),
+                ForeColor = VfrBrandingBar.SlateMid
+            };
+
+            _btnCancel = new Button
+            {
+                Text = "توقف عملیات (Cancel)",
+                Location = new System.Drawing.Point(362, 118),
+                Size = new Size(144, 30)
+            };
+            VfrBrandingBar.StyleModernButton(_btnCancel, System.Drawing.Color.FromArgb(220, 38, 38), System.Drawing.Color.White, true);
+            _btnCancel.Click += (s, e) =>
+            {
+                CancelRequested = true;
+                _btnCancel.Enabled = false;
+                _btnCancel.Text = "در حال توقف...";
+            };
+
+            Controls.AddRange(new System.Windows.Forms.Control[] { hdr, _lblCurrent, _bar, _lblStats, _btnCancel });
+        }
+
+        public void UpdateProgress(int current, int total, string tag, string stdCode, int okCount, int failCount, TimeSpan elapsed)
+        {
+            if (IsDisposed) return;
+            int val = Math.Max(_bar.Minimum, Math.Min(_bar.Maximum, current));
+            _bar.Value = val;
+
+            double pct = total > 0 ? (100.0 * current / total) : 100.0;
+            string etaTxt = "";
+            if (current >= 3 && elapsed.TotalSeconds > 0.5)
+            {
+                double secPerItem = elapsed.TotalSeconds / current;
+                TimeSpan rem = TimeSpan.FromSeconds(secPerItem * Math.Max(0, total - current));
+                etaTxt = string.Format(CultureInfo.InvariantCulture, " | باقی‌مانده: ~{0:mm\\:ss}", rem);
+            }
+
+            _lblCurrent.Text = string.Format(CultureInfo.InvariantCulture,
+                "در حال ساخت ({0} از {1} — {2:0.0}%): {3} [{4}]", current, total, pct, tag ?? "", stdCode ?? "");
+            _lblStats.Text = string.Format(CultureInfo.InvariantCulture,
+                "ساخته‌شده: {0} | خطا: {1} | زمان سپری‌شده: {2:mm\\:ss}{3}", okCount, failCount, elapsed, etaTxt);
+            Refresh();
         }
     }
 }

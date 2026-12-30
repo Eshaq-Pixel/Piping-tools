@@ -38,6 +38,10 @@ namespace VfrPipeSupport.UI
         private CheckBox _chkFallbackFloor;
         private NumericUpDown _numFallbackFloorM;
         private Button _btnRangeReport;
+        private Button _btnBuild;
+        private ProgressBar _progressBar;
+        private bool _isBuilding;
+        private bool _cancelRequested;
         private DataGridView _grid;
         private Label _lblStatus;
         private Label _lblBadge;
@@ -312,14 +316,24 @@ namespace VfrPipeSupport.UI
             gridWrap.Controls.Add(_grid);
 
             // ================= FOOTER =================
-            var footer = new Panel { Dock = DockStyle.Bottom, Height = 64, BackColor = Color.White, Padding = new Padding(14, 10, 14, 10) };
+            var footer = new Panel { Dock = DockStyle.Bottom, Height = 74, BackColor = Color.White, Padding = new Padding(14, 8, 14, 8) };
             footer.Paint += (s, e) =>
             {
                 using (var p = new Pen(VfrBrandingBar.BorderSubtle, 1))
                     e.Graphics.DrawLine(p, 0, 0, footer.Width, 0);
             };
 
-            _lblStatus = new Label { Text = "آماده — محدوده (CE / ZONE / SITE) را انتخاب و دکمه «↻ اسکن ATTAها از PDMS» را بزنید.", AutoSize = true, Location = new Point(14, 22), ForeColor = Color.FromArgb(30, 64, 175), Font = new Font("Segoe UI", 8.5F, FontStyle.Bold) };
+            _lblStatus = new Label { Text = "آماده — محدوده (CE / ZONE / SITE) را انتخاب و دکمه «↻ اسکن ATTAها از PDMS» را بزنید.", AutoSize = true, Location = new Point(14, 10), ForeColor = Color.FromArgb(30, 64, 175), Font = new Font("Segoe UI", 8.4F, FontStyle.Bold) };
+
+            _progressBar = new ProgressBar
+            {
+                Location = new Point(14, 38),
+                Size = new Size(380, 20),
+                Minimum = 0,
+                Maximum = 100,
+                Value = 0,
+                Style = ProgressBarStyle.Continuous
+            };
 
             _btnRangeReport = new Button
             {
@@ -331,15 +345,15 @@ namespace VfrPipeSupport.UI
             VfrBrandingBar.StyleSecondaryButton(_btnRangeReport);
             _btnRangeReport.Click += (s, e) => ShowRangeComplianceReportDialog();
 
-            var btnBuild = new Button
+            _btnBuild = new Button
             {
                 Text = "» ساخت خودکار ساپورت‌های انتخابی در PDMS",
                 Width = 274,
                 Height = 40,
                 Font = new Font("Segoe UI", 9.2F, FontStyle.Bold)
             };
-            VfrBrandingBar.StyleModernButton(btnBuild, VfrBrandingBar.AccentGreen, Color.White, true);
-            btnBuild.Click += OnBuildSelectedSupportsClick;
+            VfrBrandingBar.StyleModernButton(_btnBuild, VfrBrandingBar.AccentGreen, Color.White, true);
+            _btnBuild.Click += OnBuildSelectedSupportsClick;
 
             var btnClose = new Button
             {
@@ -353,13 +367,14 @@ namespace VfrPipeSupport.UI
             Action layoutPdmsFooter = () =>
             {
                 int w = footer.ClientSize.Width;
-                btnClose.Location = new Point(Math.Max(420, w - btnClose.Width - 12), 12);
-                btnBuild.Location = new Point(Math.Max(220, btnClose.Left - btnBuild.Width - 8), 12);
-                _btnRangeReport.Location = new Point(Math.Max(14, btnBuild.Left - _btnRangeReport.Width - 8), 12);
+                btnClose.Location = new Point(Math.Max(420, w - btnClose.Width - 12), 18);
+                _btnBuild.Location = new Point(Math.Max(220, btnClose.Left - _btnBuild.Width - 8), 18);
+                _btnRangeReport.Location = new Point(Math.Max(14, _btnBuild.Left - _btnRangeReport.Width - 8), 18);
+                _progressBar.Width = Math.Max(160, _btnRangeReport.Left - 24);
             };
             footer.Resize += (s, e) => layoutPdmsFooter();
 
-            footer.Controls.AddRange(new Control[] { _lblStatus, _btnRangeReport, btnBuild, btnClose });
+            footer.Controls.AddRange(new Control[] { _lblStatus, _progressBar, _btnRangeReport, _btnBuild, btnClose });
             layoutPdmsFooter();
 
             var sponsorBar = VfrBrandingBar.CreateSponsorFooterBar();
@@ -559,6 +574,13 @@ namespace VfrPipeSupport.UI
         private void OnBuildSelectedSupportsClick(object sender, EventArgs e)
         {
             if (_host == null) return;
+            if (_isBuilding)
+            {
+                _cancelRequested = true;
+                if (_btnBuild != null) _btnBuild.Text = "در حال توقف...";
+                return;
+            }
+
             var toBuild = new List<ParsedAttaSupportSpec>();
             foreach (var p in _rows)
                 if (p.Selected) toBuild.Add(p);
@@ -573,12 +595,27 @@ namespace VfrPipeSupport.UI
             int builtCount = 0;
             int failCount = 0;
 
+            _isBuilding = true;
+            _cancelRequested = false;
+            if (_progressBar != null)
+            {
+                _progressBar.Minimum = 0;
+                _progressBar.Maximum = Math.Max(1, toBuild.Count);
+                _progressBar.Value = 0;
+            }
+            if (_btnBuild != null)
+            {
+                _btnBuild.Text = "■ توقف عملیات ساخت";
+                VfrBrandingBar.StyleModernButton(_btnBuild, Color.FromArgb(220, 38, 38), Color.White, true);
+            }
+
             Cursor = Cursors.WaitCursor;
             try
             {
                 var usedBatchTags = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < toBuild.Count; i++)
                 {
+                    if (_cancelRequested) break;
                     var spec = toBuild[i];
                     // Ensure unique PDMS STRU name when multiple ATTAs share the same generic tag (e.g. RF7F-12"-53-00)
                     string baseTag = string.IsNullOrEmpty(spec.SupportTag) ? (spec.StandardCode + "-" + (i + 1)) : spec.SupportTag.Trim();
@@ -594,7 +631,9 @@ namespace VfrPipeSupport.UI
                         usedBatchTags[baseTag] = 1;
                     }
 
-                    _lblStatus.Text = string.Format("در حال ساخت ساپورت {0} از {1}: {2} ({3})...", i + 1, toBuild.Count, spec.SupportTag, spec.StandardCode);
+                    double pct = 100.0 * (i + 1) / toBuild.Count;
+                    if (_progressBar != null) _progressBar.Value = i + 1;
+                    _lblStatus.Text = string.Format("در حال ساخت ({0} از {1} — {2:0.0}%): {3} [{4}]", i + 1, toBuild.Count, pct, spec.SupportTag, spec.StandardCode);
                     Application.DoEvents();
 
                     // Do NOT create duplicate ATTA because the ATTA already exists on the pipe!
@@ -614,6 +653,12 @@ namespace VfrPipeSupport.UI
             }
             finally
             {
+                _isBuilding = false;
+                if (_btnBuild != null)
+                {
+                    _btnBuild.Text = "» ساخت خودکار ساپورت‌های انتخابی در PDMS";
+                    VfrBrandingBar.StyleModernButton(_btnBuild, VfrBrandingBar.AccentGreen, Color.White, true);
+                }
                 Cursor = Cursors.Default;
             }
 

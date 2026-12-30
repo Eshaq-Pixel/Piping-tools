@@ -36,6 +36,28 @@ namespace VfrPipeSupport.Revit
     }
 
     /// <summary>
+    /// Automatically dismisses non-fatal Revit warnings (such as "Elements have duplicate Mark values")
+    /// during single and batch VFR Pipe Support placement so Revit never blocks with OK/Cancel popups.
+    /// </summary>
+    internal sealed class VfrSilentWarningPreprocessor : IFailuresPreprocessor
+    {
+        public FailureProcessingResult PreprocessFailures(FailuresAccessor failuresAccessor)
+        {
+            try
+            {
+                IList<FailureMessageAccessor> failures = failuresAccessor.GetFailureMessages();
+                for (int i = 0; i < failures.Count; i++)
+                {
+                    if (failures[i].GetSeverity() == FailureSeverity.Warning)
+                        failuresAccessor.DeleteWarning(failures[i]);
+                }
+            }
+            catch { }
+            return FailureProcessingResult.Continue;
+        }
+    }
+
+    /// <summary>
     /// Descriptor for a deterministic Shared Parameter bound on every VFR Parametric Pipe Support Family (all 119 standards).
     /// </summary>
     internal sealed class VfrParamSpec
@@ -260,6 +282,10 @@ namespace VfrPipeSupport.Revit
                 using (var tx = new Transaction(projectDoc, txTitle))
                 {
                     tx.Start();
+                    FailureHandlingOptions fho = tx.GetFailureHandlingOptions();
+                    fho.SetFailuresPreprocessor(new VfrSilentWarningPreprocessor());
+                    fho.SetClearAfterRollback(true);
+                    tx.SetFailureHandlingOptions(fho);
 
                     Family loadedFamily = FindFamilyByName(projectDoc, familyName);
                     if (loadedFamily == null)
