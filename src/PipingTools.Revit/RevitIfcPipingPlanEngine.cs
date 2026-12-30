@@ -510,18 +510,29 @@ namespace PipingIso.Revit
                     }
                 }
 
-                var ifcImpOpts = new Autodesk.Revit.DB.IFC.IFCImportOptions
+                // Official Revit API sequence: OpenIFCDocument MUST use Action = IFCImportAction.Open (NOT Link!)
+                // to return a valid Document, then SaveAs .ifc.RVT and link cleanly via RevitLinkType.Create!
+                Document convertedDoc = null;
+                try
                 {
-                    Action = Autodesk.Revit.DB.IFC.IFCImportAction.Link,
-                    Intent = Autodesk.Revit.DB.IFC.IFCImportIntent.Reference,
-                    AutoJoin = false,
-                    AutocorrectOffAxisLines = false
-                };
+                    var ifcImpOpts = new Autodesk.Revit.DB.IFC.IFCImportOptions
+                    {
+                        Action = Autodesk.Revit.DB.IFC.IFCImportAction.Open,
+                        Intent = Autodesk.Revit.DB.IFC.IFCImportIntent.Reference,
+                        AutoJoin = false,
+                        AutocorrectOffAxisLines = false
+                    };
+                    convertedDoc = doc.Application.OpenIFCDocument(ifcPath, ifcImpOpts);
+                }
+                catch
+                {
+                    // Fallback to default 1-argument OpenIFCDocument if custom options are rejected by Revit IFC add-in
+                    convertedDoc = doc.Application.OpenIFCDocument(ifcPath);
+                }
 
-                Document convertedDoc = doc.Application.OpenIFCDocument(ifcPath, ifcImpOpts);
                 if (convertedDoc == null)
                 {
-                    statusMessage = "تبدیل فایل IFC توسط موتور داخلی Revit ناموفق بود.";
+                    statusMessage = "تبدیل فایل IFC توسط موتور داخلی Revit ناموفق بود (مطمئن شوید در Revit -> File -> Open -> IFC Options یک Template پیش‌فرض انتخاب شده است).";
                     return -1;
                 }
                 try
@@ -542,16 +553,8 @@ namespace PipingIso.Revit
                 if (existingType == null)
                 {
                     var linkOpts = new RevitLinkOptions(false);
-                    LinkLoadResult loadRes = null;
-                    try
-                    {
-                        loadRes = RevitLinkType.CreateFromIFC(doc, ifcPath, rvtCachePath, false, linkOpts);
-                    }
-                    catch
-                    {
-                        ModelPath mp = ModelPathUtils.ConvertUserVisiblePathToModelPath(rvtCachePath);
-                        loadRes = RevitLinkType.Create(doc, mp, linkOpts);
-                    }
+                    ModelPath mp = ModelPathUtils.ConvertUserVisiblePathToModelPath(rvtCachePath);
+                    LinkLoadResult loadRes = RevitLinkType.Create(doc, mp, linkOpts);
 
                     if (loadRes == null || loadRes.ElementId == ElementId.InvalidElementId)
                     {
