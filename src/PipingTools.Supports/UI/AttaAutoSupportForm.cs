@@ -56,7 +56,7 @@ namespace VfrPipeSupport.UI
             _config = config ?? new SupportConfig();
 
             BuildUi(initialTargetZone);
-            Shown += (s, e) => ScanAttasFromPdms();
+            // Open instantaneously (<100ms): let user pick SITE/ZONE/[CE] first before running PDMS scan!
         }
 
         private void BuildUi(string initialTargetZone)
@@ -128,16 +128,25 @@ namespace VfrPipeSupport.UI
             var lblScope = new Label { Text = "محدوده اسکن (SITE / ZONE):", AutoSize = true, Location = new Point(14, 12), Font = new Font("Segoe UI", 8.5F, FontStyle.Bold), ForeColor = VfrBrandingBar.SlateMid };
             _cmbScope = new ComboBox { Location = new Point(176, 9), Width = 310, DropDownWidth = 460, DropDownStyle = ComboBoxStyle.DropDownList };
             _cmbScope.Items.Add(new PdmsScopeItem { Kind = "ALL", PdmsExpr = "", DisplayText = "(All Piping Sites in MDB)" });
+            int defaultScopeIdx = 0;
+            var cachedZones = new List<string>();
             if (_nwdHost != null)
             {
-                string ceLbl;
-                string ceExpr = _nwdHost.GetActiveCeScopeExpression(out ceLbl);
+                string ceLabel;
+                string ceExpr = _nwdHost.GetActiveCeScopeExpression(out ceLabel);
                 if (!string.IsNullOrEmpty(ceExpr))
-                    _cmbScope.Items.Add(new PdmsScopeItem { Kind = "CE", PdmsExpr = ceExpr, DisplayText = "[CE] " + ceLbl });
+                {
+                    _cmbScope.Items.Add(new PdmsScopeItem { Kind = "CE", PdmsExpr = ceExpr, DisplayText = "[CE] " + ceLabel });
+                    defaultScopeIdx = 1; // Default to active [CE] for fast targeted scanning!
+                }
                 foreach (var sc in _nwdHost.GetAvailableSitesAndZones())
+                {
                     _cmbScope.Items.Add(sc);
+                    if (sc != null && string.Equals(sc.Kind, "ZONE", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(sc.PdmsExpr))
+                        cachedZones.Add(sc.PdmsExpr);
+                }
             }
-            _cmbScope.SelectedIndex = 0;
+            _cmbScope.SelectedIndex = defaultScopeIdx;
 
             var btnScan = new Button { Text = "↻ اسکن ATTAها از PDMS", Location = new Point(496, 8), Width = 172, Height = 28 };
             VfrBrandingBar.StyleModernButton(btnScan, VfrBrandingBar.AccentBlue, Color.White, true);
@@ -146,15 +155,12 @@ namespace VfrPipeSupport.UI
             var lblH = new Label { Text = "ارتفاع پیش‌فرض H (mm):", AutoSize = true, Location = new Point(682, 12), Font = new Font("Segoe UI", 8.5F, FontStyle.Bold) };
             _numDefaultH = new NumericUpDown { Location = new Point(822, 9), Width = 84, Minimum = 100, Maximum = 5000, Increment = 50, Value = 500 };
 
-            // Row 2: Target Support Zone + Select buttons
+            // Row 2: Target Support Zone (reuses already-fetched ZONE list for instant startup!) + Select buttons
             var lblZone = new Label { Text = "زون ذخیره ساپورت (Target ZONE):", AutoSize = true, Location = new Point(14, 48), Font = new Font("Segoe UI", 8.5F, FontStyle.Bold), ForeColor = VfrBrandingBar.SlateMid };
             _cmbTargetZone = new ComboBox { Location = new Point(196, 45), Width = 290, DropDownStyle = ComboBoxStyle.DropDown };
-            if (_host != null)
-            {
-                foreach (string z in _host.GetAvailableZones())
-                    if (!string.IsNullOrEmpty(z) && !_cmbTargetZone.Items.Contains(z))
-                        _cmbTargetZone.Items.Add(z);
-            }
+            foreach (string z in cachedZones)
+                if (!string.IsNullOrEmpty(z) && !_cmbTargetZone.Items.Contains(z))
+                    _cmbTargetZone.Items.Add(z);
             _cmbTargetZone.Text = string.IsNullOrEmpty(initialTargetZone) ? "/ZONE-PIPE-SUPPORTS" : initialTargetZone;
 
             var btnSelRecognized = new Button { Text = "انتخاب شناسایی‌شده‌ها", Location = new Point(496, 44), Width = 148, Height = 27 };
@@ -313,7 +319,7 @@ namespace VfrPipeSupport.UI
                     e.Graphics.DrawLine(p, 0, 0, footer.Width, 0);
             };
 
-            _lblStatus = new Label { Text = "آماده اسکن ATTAها از PDMS.", AutoSize = true, Location = new Point(14, 22), ForeColor = Color.FromArgb(51, 65, 85), Font = new Font("Segoe UI", 8.4F) };
+            _lblStatus = new Label { Text = "آماده — محدوده (CE / ZONE / SITE) را انتخاب و دکمه «↻ اسکن ATTAها از PDMS» را بزنید.", AutoSize = true, Location = new Point(14, 22), ForeColor = Color.FromArgb(30, 64, 175), Font = new Font("Segoe UI", 8.5F, FontStyle.Bold) };
 
             _btnRangeReport = new Button
             {

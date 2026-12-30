@@ -54,14 +54,14 @@ namespace PipingIso.Revit
             var panelSup = app.CreateRibbonPanel(tab, "3. Standard Supports (119 Types)");
             AddBtn(panelSup, "VfrPipeSupportBtn", "Pipe Support\nOptions Bar", dll, "VfrPipeSupport.Revit.OpenSupportGeneratorCommand",
                 "Open the compact horizontal Pipe Support Options Bar right below Revit's Ribbon (like Modify | Place Pipe) — ideal for single-monitor placement & live editing", "support_gen");
+            AddBtn(panelSup, "VfrAutoAttaSupportsBtn", "Auto-Build\nfrom IFC ATTA", dll, "PipingIso.Revit.RevitIfcAttaSupportCommand",
+                "Scan PDMS ATTA support tags embedded inside linked/imported IFC files and auto-place Parametric VFR Pipe Support Families (all 119 standards)", "support_atta");
             AddBtn(panelSup, "VfrEditSupportFamilyBtn", "Modify\nSupport", dll, "VfrPipeSupport.Revit.EditSelectedSupportCommand",
                 "Select any placed VFR Pipe Support and edit all parameters live in the top horizontal Modify Bar without blocking the 3D view", "support_edit");
             AddBtn(panelSup, "VfrAutoTagSupportsBtn", "Auto-Tag\nSupports", dll, "VfrPipeSupport.Revit.AutoTagSupportsCommand",
                 "1-Click collision-free Support Tagging on all placed Pipe Supports in the active Plan, Section, Elevation, or 3D view", "params");
             AddBtn(panelSup, "VfrFullSupportStudioBtn", "Full 4-View\nStudio", dll, "VfrPipeSupport.Revit.OpenFullSupportStudioCommand",
                 "Open the full 4-View Engineering Preview & MTO Studio window", "params");
-            AddBtn(panelSup, "VfrAutoAttaSupportsBtn", "Auto-Build\nfrom IFC ATTA", dll, "PipingIso.Revit.RevitIfcAttaSupportCommand",
-                "Scan PDMS ATTA support tags embedded inside linked/imported IFC files and auto-place Parametric VFR Pipe Support Families (all 119 standards)", "support_atta");
             AddBtn(panelSup, "VfrExportSupportRfaBtn", "Export .RFA\nFamily", dll, "VfrPipeSupport.Revit.ExportSupportRfaCommand",
                 "Export any placed VFR Pipe Support Family directly to a standalone .rfa Revit Family file", "support_rfa");
 

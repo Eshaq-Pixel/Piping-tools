@@ -39,7 +39,8 @@ namespace VfrPipeSupport.Revit
         OpenMtoReport = 6,
         OpenFullStudio = 7,
         AutoTagViewSupports = 8,
-        AutoSequenceAllSupports = 9
+        AutoSequenceAllSupports = 9,
+        OpenAutoBuildFromIfcAtta = 10
     }
 
     /// <summary>
@@ -419,6 +420,20 @@ namespace VfrPipeSupport.Revit
                                 _bar.ShowTransientStatus(seqMsg, false);
                             }
                             break;
+
+                        case QuickBarRequestKind.OpenAutoBuildFromIfcAtta:
+                            {
+                                _bar.Hide();
+                                try
+                                {
+                                    PipingIso.Revit.RevitIfcAttaSupportCommand.RunInteractiveAutoBuild(uidoc, 0);
+                                }
+                                finally
+                                {
+                                    if (_bar != null && !_bar.IsDisposed) _bar.Show();
+                                }
+                            }
+                            break;
                     }
                 }
                 catch (Exception ex)
@@ -783,6 +798,7 @@ namespace VfrPipeSupport.Revit
         private ComboBox _cmbStandard;
         private ComboBox _cmbSubType;
         private Button _btnTogglePreview;
+        private Button _btnAutoAtta;
         private Button _btnAutoTagView;
         private Button _btnReSequenceTags;
         private Button _btnMto;
@@ -982,6 +998,15 @@ namespace VfrPipeSupport.Revit
             _cmbSubType.SelectedIndexChanged += OnUserParameterEdited;
 
             // Right-side utility buttons (repositioned dynamically on Resize)
+            _btnAutoAtta = MakeFlatButton("⚡ATTA", 686, 2, 56, 26,
+                DrawingColor.FromArgb(13, 148, 136), DrawingColor.White, true);
+            _tips.SetToolTip(_btnAutoAtta, "ساخت خودکار فمیلی‌های ساپورت در Revit از روی تگ‌های ATTA داخل فایل IFC (خروجی PDMS)");
+            _btnAutoAtta.Click += (s, e) =>
+            {
+                if (_isContinuousPlaceActive) StopContinuousPlaceMode();
+                if (_raiseAction != null) _raiseAction(QuickBarRequestKind.OpenAutoBuildFromIfcAtta);
+            };
+
             _btnAutoTagView = MakeFlatButton("Tag", 745, 2, 46, 26,
                 DrawingColor.FromArgb(224, 242, 254), DrawingColor.FromArgb(3, 105, 161), true);
             _tips.SetToolTip(_btnAutoTagView, "1-Click Auto-Tag all Pipe Supports in active Plan / Section / 3D View with non-overlapping boxed leaders");
@@ -1042,7 +1067,7 @@ namespace VfrPipeSupport.Revit
             {
                 _lblGrip, _lblModeBadge, _btnPlacePipe, _btnPlaceLinked,
                 lblCat, _cmbCategory, lblStd, _cmbStandard, lblSub, _cmbSubType,
-                _btnAutoTagView, _btnReSequenceTags, _btnTogglePreview, _btnMto, _btnFullUi, _btnAbout, _btnCollapse, _btnClose
+                _btnAutoAtta, _btnAutoTagView, _btnReSequenceTags, _btnTogglePreview, _btnMto, _btnFullUi, _btnAbout, _btnCollapse, _btnClose
             });
 
             // ================= ROW 2 (Bottom Strip: Live Engineering Parameters, Rotation & Contextual Apply) =================
@@ -1241,9 +1266,10 @@ namespace VfrPipeSupport.Revit
             _btnTogglePreview.Left = _btnMto.Left - _btnTogglePreview.Width - 3;
             _btnReSequenceTags.Left = _btnTogglePreview.Left - _btnReSequenceTags.Width - 3;
             _btnAutoTagView.Left = _btnReSequenceTags.Left - _btnAutoTagView.Width - 3;
+            _btnAutoAtta.Left = _btnAutoTagView.Left - _btnAutoAtta.Width - 3;
 
             // Responsive width for Standard dropdown so narrow single-monitor viewports never clip right-side buttons
-            int availBeforePreview = _btnAutoTagView.Left - 6;
+            int availBeforePreview = _btnAutoAtta.Left - 6;
             int subW = _cmbSubType.Width;
             int subLblW = 28;
             int stdLeft = _cmbStandard.Left;

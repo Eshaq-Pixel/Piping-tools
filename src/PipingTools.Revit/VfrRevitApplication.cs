@@ -88,7 +88,19 @@ namespace VfrPipeSupport.Revit
                     Image = CreateButtonIcon(16, System.Drawing.Color.FromArgb(115, 70, 175))
                 };
 
+                var btnAutoAtta = new PushButtonData(
+                    "VfrAutoAttaSupportsLegacyBtn",
+                    "Auto-Build\nfrom IFC ATTA",
+                    asmPath,
+                    typeof(PipingIso.Revit.RevitIfcAttaSupportCommand).FullName)
+                {
+                    ToolTip = "Scan PDMS ATTA support tags embedded inside linked/imported IFC files and auto-place Parametric VFR Pipe Support Families.",
+                    LargeImage = CreateButtonIcon(32, System.Drawing.Color.FromArgb(13, 148, 136)),
+                    Image = CreateButtonIcon(16, System.Drawing.Color.FromArgb(13, 148, 136))
+                };
+
                 panel.AddItem(btnCreate);
+                panel.AddItem(btnAutoAtta);
                 panel.AddItem(btnEdit);
                 panel.AddItem(btnExportRfa);
                 return Result.Succeeded;

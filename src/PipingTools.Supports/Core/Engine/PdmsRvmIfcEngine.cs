@@ -885,6 +885,11 @@ namespace VfrPipeSupport.Core.Engine
                         if (frame.IsSupportTree && !options.IncludeSupports)
                             frame.IsExcluded = true;
 
+                        // Suppress raw PDMS symbolic ATTA cubes in RVM so pipes stay 100% clean (clean hidden metadata pins are emitted below)
+                        if (options.IncludeAttaSupportMarkers && !string.IsNullOrEmpty(name) &&
+                            (name.StartsWith("ATTA ", StringComparison.OrdinalIgnoreCase) || name.IndexOf("/ATTA", StringComparison.OrdinalIgnoreCase) >= 0))
+                            frame.IsExcluded = true;
+
                         if (hasPipeFilter && !frame.IsSupportTree && !normFilter.Contains(name))
                             frame.IsExcluded = true;
                     }
@@ -1445,12 +1450,13 @@ namespace VfrPipeSupport.Core.Engine
                     psetElems.Add(elemId);
                 }
 
-                // Emit PDMS Pipe Support ATTA Markers (for 1-click Auto-Build Parametric Pipe Supports in Revit!)
+                // Emit PDMS Pipe Support ATTA Markers (tiny 6mm invisible pin strictly INSIDE pipe centerline so ZERO ugly cubes show up,
+                // while Autodesk Revit reads exact 3D position, PipeDir & Pset_PdmsSupportAtta with 0.000mm accuracy!)
                 if (options.IncludeAttaSupportMarkers && options.SupportAttas != null && options.SupportAttas.Count > 0)
                 {
                     var attaRepo = new VfrPipeSupport.Core.Data.StandardSupportRepository();
                     int attaStyleId = CreateIfcSurfaceStyle(b, "PDMS_ATTA_SUPPORT", new LineClassRgb(249, 115, 22), options.UseIfc4);
-                    int attaRectProf = b.Add(string.Format("IFCRECTANGLEPROFILEDEF(.AREA.,$,#{0},120.,120.)", idAxis2D));
+                    int attaRectProf = b.Add(string.Format("IFCRECTANGLEPROFILEDEF(.AREA.,$,#{0},6.,6.)", idAxis2D));
 
                     HashSet<string> pipeFilterSet = null;
                     if (options.SelectedPipeNames != null && options.SelectedPipeNames.Count > 0)
@@ -1493,9 +1499,9 @@ namespace VfrPipeSupport.Core.Engine
                         };
 
                         int ptId = b.Add(string.Format("IFCCARTESIANPOINT(({0},{1},{2}))",
-                            IfcStepBuilder.F(posL.X), IfcStepBuilder.F(posL.Y), IfcStepBuilder.F(posL.Z - 60.0)));
+                            IfcStepBuilder.F(posL.X), IfcStepBuilder.F(posL.Y), IfcStepBuilder.F(posL.Z - 3.0)));
                         int placeId = b.Add(string.Format("IFCAXIS2PLACEMENT3D(#{0},#{1},#{2})", ptId, idDirZ, idDirX));
-                        int solidId = b.Add(string.Format("IFCEXTRUDEDAREASOLID(#{0},#{1},#{2},120.)", attaRectProf, placeId, idDirZ));
+                        int solidId = b.Add(string.Format("IFCEXTRUDEDAREASOLID(#{0},#{1},#{2},6.)", attaRectProf, placeId, idDirZ));
                         b.Add(string.Format("IFCSTYLEDITEM(#{0},(#{1}),$)", solidId, attaStyleId));
                         int repId = b.Add(string.Format("IFCSHAPEREPRESENTATION(#{0},'Body','SweptSolid',(#{1}))", idBodyCtx, solidId));
                         int shapeId = b.Add(string.Format("IFCPRODUCTDEFINITIONSHAPE($,$,(#{0}))", repId));
