@@ -655,7 +655,27 @@ namespace PipingTools.Tests
                     $"PDMS IFC places lowest pipe cleanly onto user's custom Revit Base Elevation 3000mm (actual={zeroStats.TransformedMinZMm:0.#}mm)");
                 Assert(zeroIfcTxt.Contains("PDMS_OriginShift_E_mm") && zeroIfcTxt.Contains("Revit_TargetBase_EL_mm") && zeroIfcTxt.Contains("BOP:"),
                     "PDMS IFC embeds Revit datum shift Pset & BOP elevation metadata for Revit Piping Plan Auto-Tagging");
-                try { System.IO.File.Delete(synthRvm2); System.IO.File.Delete(synthIfcZero); } catch { }
+
+                // 8b. Verify UTM Shared Coordinates mode (IFC4 IfcProjectedCRS + IfcMapConversion + IfcSite LocalPlacement + Pset UTM)
+                string synthIfcUtm = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "verify_utm_shared.ifc");
+                var utmOpts = new VfrPipeSupport.Core.Engine.PdmsIfcExportOptions
+                {
+                    UseIfc4 = true,
+                    CoordinateMode = VfrPipeSupport.Core.Engine.IfcCoordinateMode.UtmSharedCoordinates,
+                    UtmZone = "39N",
+                    UseSiteLocalPlacementForUtm = true,
+                    RefOriginEMm = 500000000.0,   // +500,000 m additive UTM shift
+                    RefOriginNMm = 3200000000.0   // +3,200,000 m additive UTM shift
+                };
+                var utmStats = VfrPipeSupport.Core.Engine.PdmsRvmIfcEngine.ConvertRvmToIfcFile(
+                    synthRvm2, synthIfcUtm, zeroPipes, zeroColors, utmOpts);
+                string utmIfcTxt = System.IO.File.ReadAllText(synthIfcUtm);
+                Assert(utmStats.UtmSitePlacementEMm > 500009000.0 && utmStats.UtmSitePlacementNMm > 3200019000.0,
+                    $"PDMS IFC UTM Shared Coordinates stores full UTM anchor on IfcSite ({utmStats.UtmSitePlacementEMm:0}, {utmStats.UtmSitePlacementNMm:0})");
+                Assert(utmIfcTxt.Contains("IFCPROJECTEDCRS('EPSG:32639'") && utmIfcTxt.Contains("IFCMAPCONVERSION(") &&
+                       utmIfcTxt.Contains("UTM_Easting_mm") && utmIfcTxt.Contains("UTM_SHARED"),
+                    "PDMS IFC4 UTM mode emits official buildingSMART IfcProjectedCRS (EPSG:32639), IfcMapConversion & UTM Pset for Revit Shared Coordinates");
+                try { System.IO.File.Delete(synthRvm2); System.IO.File.Delete(synthIfcZero); System.IO.File.Delete(synthIfcUtm); } catch { }
             }
 
             // 9. Verify Revit IFC Piping Plan Algorithm (Metadata Parsing, Elevation Clustering, Collision-Free Plan Tagging, Auto-Sections & Section Tagging)

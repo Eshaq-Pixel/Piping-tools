@@ -35,6 +35,8 @@ namespace VfrPipeSupport.UI
         private CheckBox _chkSupports;
         private CheckBox _chkSeparatePerLine;
         private ComboBox _cmbCoordMode;
+        private ComboBox _cmbUtmZone;
+        private CheckBox _chkUtmSitePlacement;
         private NumericUpDown _numRevitBaseEl;
         private CheckBox _chkCustomPlantDatum;
         private NumericUpDown _numPlantDatumEl;
@@ -267,11 +269,11 @@ namespace VfrPipeSupport.UI
             _grid.CellFormatting += OnGridCellFormatting;
             gridWrap.Controls.Add(_grid);
 
-            // ================= REVIT (0,0) COORDINATE & ELEVATION CARD =================
+            // ================= UTM / REVIT (0,0) COORDINATE & ELEVATION CARD =================
             var coordCard = new Panel
             {
                 Dock = DockStyle.Bottom,
-                Height = 82,
+                Height = 112,
                 BackColor = Color.FromArgb(240, 249, 255),
                 Padding = new Padding(14, 6, 14, 6)
             };
@@ -283,7 +285,7 @@ namespace VfrPipeSupport.UI
 
             var lblCoordMode = new Label
             {
-                Text = "مختصات Revit (0,0):",
+                Text = "سیستم مختصات IFC:",
                 AutoSize = true,
                 Location = new Point(14, 12),
                 Font = new Font("Segoe UI", 8.6F, FontStyle.Bold),
@@ -291,54 +293,82 @@ namespace VfrPipeSupport.UI
             };
             _cmbCoordMode = new ComboBox
             {
-                Location = new Point(136, 9),
-                Width = 340,
+                Location = new Point(134, 9),
+                Width = 372,
                 DropDownStyle = ComboBoxStyle.DropDownList
             };
             _cmbCoordMode.Items.AddRange(new object[]
             {
-                "Revit (0,0) خودکار — مرکز مدل روی (0,0) (پیشنهادی)",
+                "UTM / Shared Coordinates — سوار شدن روی UTM رویت و PDMS (پیشنهادی)",
+                "Revit (0,0) خودکار — مرکز مدل روی (0,0) + تراز دلخواه",
                 "Revit (0,0) خودکار — گوشه پایین‌چپ (Min E,N) روی (0,0)",
-                "مختصات مرجع دستی (Ref E / N / EL -> Revit 0,0)",
-                "مختصات اصلی PDMS World (بدون جابه‌جایی)"
+                "مختصات مرجع دستی (مبدا Revit UTM / Ref E, N, EL -> 0,0)",
+                "مختصات خام PDMS World (بدون تغییر)"
             });
             _cmbCoordMode.SelectedIndex = 0;
 
-            var lblRevitEl = new Label
+            var lblUtmZone = new Label
             {
-                Text = "تراز پایه Revit (mm):",
+                Text = "UTM Zone:",
                 AutoSize = true,
-                Location = new Point(490, 12),
+                Location = new Point(516, 12),
                 Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                ForeColor = VfrBrandingBar.SlateMid
+                ForeColor = Color.FromArgb(3, 105, 161)
             };
-            _numRevitBaseEl = new NumericUpDown
+            _cmbUtmZone = new ComboBox
             {
-                Location = new Point(604, 9),
-                Width = 92,
-                Minimum = -100000,
-                Maximum = 500000,
-                DecimalPlaces = 0,
-                Increment = 500,
-                Value = 0
+                Location = new Point(584, 9),
+                Width = 104,
+                DropDownStyle = ComboBoxStyle.DropDownList
             };
+            _cmbUtmZone.Items.AddRange(new object[] { "38N", "39N", "40N", "41N", "37N", "42N" });
+            _cmbUtmZone.SelectedIndex = 1; // 39N default (Iran central)
 
             var lblRot = new Label
             {
                 Text = "چرخش پلان (°):",
                 AutoSize = true,
-                Location = new Point(708, 12),
+                Location = new Point(700, 12),
                 Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
                 ForeColor = VfrBrandingBar.SlateMid
             };
             _numRotDeg = new NumericUpDown
             {
-                Location = new Point(798, 9),
-                Width = 72,
+                Location = new Point(792, 9),
+                Width = 74,
                 Minimum = -360,
                 Maximum = 360,
                 DecimalPlaces = 2,
                 Increment = 90,
+                Value = 0
+            };
+
+            _chkUtmSitePlacement = new CheckBox
+            {
+                Text = "ذخیره مختصات UTM روی IfcSite / IfcMapConversion (جلوگیری از خطای ۲۰ مایل Revit در UTMهای بزرگ)",
+                Checked = true,
+                AutoSize = true,
+                Location = new Point(14, 41),
+                Font = new Font("Segoe UI", 8.3F, FontStyle.Bold),
+                ForeColor = VfrBrandingBar.AccentGreen
+            };
+
+            var lblRevitEl = new Label
+            {
+                Text = "تراز پایه Revit (mm):",
+                AutoSize = true,
+                Location = new Point(628, 42),
+                Font = new Font("Segoe UI", 8.4F, FontStyle.Bold),
+                ForeColor = VfrBrandingBar.SlateMid
+            };
+            _numRevitBaseEl = new NumericUpDown
+            {
+                Location = new Point(742, 39),
+                Width = 104,
+                Minimum = -500000,
+                Maximum = 5000000,
+                DecimalPlaces = 0,
+                Increment = 500,
                 Value = 0
             };
 
@@ -347,75 +377,71 @@ namespace VfrPipeSupport.UI
                 Text = "تراز مبدا پلنت PDMS (EL mm):",
                 Checked = false,
                 AutoSize = true,
-                Location = new Point(14, 46),
-                Font = new Font("Segoe UI", 8.4F, FontStyle.Bold),
+                Location = new Point(14, 74),
+                Font = new Font("Segoe UI", 8.3F, FontStyle.Bold),
                 ForeColor = Color.FromArgb(30, 64, 175)
             };
             _numPlantDatumEl = new NumericUpDown
             {
-                Location = new Point(198, 43),
-                Width = 98,
-                Minimum = -500000,
-                Maximum = 5000000,
+                Location = new Point(196, 71),
+                Width = 96,
+                Minimum = -5000000,
+                Maximum = 50000000,
                 DecimalPlaces = 0,
                 Increment = 1000,
                 Value = 100000,
                 Enabled = false
             };
 
-            var lblRefE = new Label { Text = "Ref E (mm):", AutoSize = true, Location = new Point(314, 46), Font = new Font("Segoe UI", 8.4F, FontStyle.Bold) };
+            var lblRefE = new Label { Text = "Ref/Shift E (mm):", AutoSize = true, Location = new Point(304, 74), Font = new Font("Segoe UI", 8.3F, FontStyle.Bold) };
             _numRefE = new NumericUpDown
             {
-                Location = new Point(386, 43),
-                Width = 112,
-                Minimum = -50000000,
-                Maximum = 50000000,
+                Location = new Point(406, 71),
+                Width = 136,
+                Minimum = -20000000000M,
+                Maximum = 20000000000M,
                 DecimalPlaces = 0,
                 Increment = 1000,
                 Value = 0,
-                Enabled = false
+                Enabled = true
             };
-            var lblRefN = new Label { Text = "Ref N (mm):", AutoSize = true, Location = new Point(512, 46), Font = new Font("Segoe UI", 8.4F, FontStyle.Bold) };
+            var lblRefN = new Label { Text = "Ref/Shift N (mm):", AutoSize = true, Location = new Point(552, 74), Font = new Font("Segoe UI", 8.3F, FontStyle.Bold) };
             _numRefN = new NumericUpDown
             {
-                Location = new Point(584, 43),
-                Width = 112,
-                Minimum = -50000000,
-                Maximum = 50000000,
+                Location = new Point(656, 71),
+                Width = 136,
+                Minimum = -20000000000M,
+                Maximum = 20000000000M,
                 DecimalPlaces = 0,
                 Increment = 1000,
                 Value = 0,
-                Enabled = false
-            };
-
-            var lblCoordHint = new Label
-            {
-                Text = "(وقتی تیک EL خاموش باشد، پایین‌ترین لوله روی تراز پایه Revit می‌نشیند)",
-                AutoSize = true,
-                Location = new Point(704, 47),
-                Font = new Font("Segoe UI", 7.8F),
-                ForeColor = Color.FromArgb(71, 85, 105)
+                Enabled = true
             };
 
             Action syncCoordEnable = () =>
             {
                 int idx = _cmbCoordMode.SelectedIndex;
-                bool isRevit = (idx != 3);
-                bool isCustom = (idx == 2);
-                _numRevitBaseEl.Enabled = isRevit;
-                _numRotDeg.Enabled = isRevit;
-                _chkCustomPlantDatum.Enabled = isRevit;
-                _numPlantDatumEl.Enabled = isRevit && _chkCustomPlantDatum.Checked;
-                _numRefE.Enabled = isCustom;
-                _numRefN.Enabled = isCustom;
+                bool isUtm = (idx == 0);
+                bool isRaw = (idx == 4);
+                bool isCustomOrUtm = (idx == 0 || idx == 3);
+                _cmbUtmZone.Enabled = isUtm;
+                _chkUtmSitePlacement.Enabled = isUtm;
+                _numRevitBaseEl.Enabled = !isRaw;
+                _numRotDeg.Enabled = !isRaw;
+                _chkCustomPlantDatum.Enabled = !isRaw;
+                _numPlantDatumEl.Enabled = !isRaw && _chkCustomPlantDatum.Checked;
+                _numRefE.Enabled = isCustomOrUtm;
+                _numRefN.Enabled = isCustomOrUtm;
             };
             _cmbCoordMode.SelectedIndexChanged += (s, e) => syncCoordEnable();
             _chkCustomPlantDatum.CheckedChanged += (s, e) => syncCoordEnable();
+            syncCoordEnable();
 
             coordCard.Controls.AddRange(new Control[]
             {
-                lblCoordMode, _cmbCoordMode, lblRevitEl, _numRevitBaseEl, lblRot, _numRotDeg,
-                _chkCustomPlantDatum, _numPlantDatumEl, lblRefE, _numRefE, lblRefN, _numRefN, lblCoordHint
+                lblCoordMode, _cmbCoordMode, lblUtmZone, _cmbUtmZone, lblRot, _numRotDeg,
+                _chkUtmSitePlacement, lblRevitEl, _numRevitBaseEl,
+                _chkCustomPlantDatum, _numPlantDatumEl, lblRefE, _numRefE, lblRefN, _numRefN
             });
 
             // ================= OPTIONS & EXPORT FOOTER =================
@@ -682,6 +708,8 @@ namespace VfrPipeSupport.UI
                 SeparateFilePerLine = _chkSeparatePerLine.Checked,
                 SelectedPipeNames = (selectedItems.Count < _allPipes.Count) ? selectedSet : null,
                 CoordinateMode = (IfcCoordinateMode)_cmbCoordMode.SelectedIndex,
+                UtmZone = (_cmbUtmZone.SelectedItem ?? "39N").ToString(),
+                UseSiteLocalPlacementForUtm = _chkUtmSitePlacement.Checked,
                 TargetRevitBaseElMm = (double)_numRevitBaseEl.Value,
                 UseCustomPlantDatumEl = _chkCustomPlantDatum.Checked,
                 PlantBaseDatumElMm = (double)_numPlantDatumEl.Value,

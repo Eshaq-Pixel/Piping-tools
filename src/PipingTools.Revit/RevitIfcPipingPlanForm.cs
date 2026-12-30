@@ -20,7 +20,8 @@ namespace PipingIso.Revit
         None = 0,
         GenerateAll = 1,
         AutoTagActiveViewOnly = 2,
-        PickCustomTwoPointSection = 3
+        PickCustomTwoPointSection = 3,
+        AlignLinkedIfcsToUtm = 4
     }
 
     /// <summary>
@@ -119,11 +120,11 @@ namespace PipingIso.Revit
                 Location = new System.Drawing.Point(header.Width - 140, 18)
             });
 
-            // ================= SCAN SUMMARY BANNER =================
+            // ================= SCAN SUMMARY & HOST UTM BANNER =================
             var scanBar = new System.Windows.Forms.Panel
             {
                 Dock = DockStyle.Top,
-                Height = 46,
+                Height = 62,
                 BackColor = System.Drawing.Color.FromArgb(240, 249, 255),
                 Padding = new Padding(14, 6, 14, 6)
             };
@@ -135,18 +136,50 @@ namespace PipingIso.Revit
             _lblScanStats = new Label
             {
                 AutoSize = true,
-                Location = new System.Drawing.Point(14, 13),
-                Font = new Font("Segoe UI", 8.6F, FontStyle.Bold),
+                Location = new System.Drawing.Point(14, 8),
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
                 ForeColor = System.Drawing.Color.FromArgb(3, 105, 161),
                 Text = _scan.Runs.Count > 0
                     ? string.Format(CultureInfo.InvariantCulture,
-                        "مدل اسکن شد: {0} المان ({1} لاین مجزا | {2} محلی + {3} لینک IFC) | محدوده Revit (0,0): X=[{4:0.0}..{5:0.0}]m, Y=[{6:0.0}..{7:0.0}]m, Z=[{8:0.0}..{9:0.0}]m | زاویه پایپ‌رک: {10:0.#}°",
+                        "مدل اسکن شد: {0} المان ({1} لاین مجزا | {2} محلی + {3} لینک IFC) | محدوده: X=[{4:0.0}..{5:0.0}]m, Y=[{6:0.0}..{7:0.0}]m, Z=[{8:0.0}..{9:0.0}]m | زاویه پایپ‌رک: {10:0.#}°",
                         _scan.Runs.Count, _scan.DistinctLineCount, _scan.LocalIfcOrPipeCount, _scan.LinkedIfcElementCount,
                         _scan.MinXMm / 1000.0, _scan.MaxXMm / 1000.0, _scan.MinYMm / 1000.0, _scan.MaxYMm / 1000.0,
                         _scan.MinZMm / 1000.0, _scan.MaxZMm / 1000.0, _scan.DominantRackAngleDeg)
                     : "هشدار: هیچ المان لوله یا IFC در سند فعلی یافت نشد. ابتدا فایل IFC را در Revit باز یا Link کنید."
             };
+            var lblHostUtm = new Label
+            {
+                AutoSize = true,
+                Location = new System.Drawing.Point(14, 34),
+                Font = new Font("Consolas", 8.3F, FontStyle.Bold),
+                ForeColor = System.Drawing.Color.FromArgb(21, 128, 61),
+                Text = string.Format(CultureInfo.InvariantCulture,
+                    "Revit Shared UTM (Internal Origin 0,0): E = {0:0.#} mm ({1:0.000}m) | N = {2:0.#} mm ({3:0.000}m) | EL = {4:0.#} mm | True North = {5:0.##}°",
+                    _scan.HostOriginUtmEMm, _scan.HostOriginUtmEMm / 1000.0,
+                    _scan.HostOriginUtmNMm, _scan.HostOriginUtmNMm / 1000.0,
+                    _scan.HostOriginUtmElMm, _scan.HostTrueNorthDeg)
+            };
+            var btnCopyUtm = new Button
+            {
+                Text = "کپی UTM رویت برای PDMS",
+                Location = new System.Drawing.Point(scanBar.Width - 178, 28),
+                Width = 164,
+                Height = 25,
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                Font = new Font("Segoe UI", 8F, FontStyle.Bold)
+            };
+            VfrBrandingBar.StyleSecondaryButton(btnCopyUtm);
+            btnCopyUtm.Click += (s, e) =>
+            {
+                string clip = string.Format(CultureInfo.InvariantCulture,
+                    "Ref E (mm) = {0:0.#} | Ref N (mm) = {1:0.#} | EL (mm) = {2:0.#} | Angle = {3:0.##}",
+                    _scan.HostOriginUtmEMm, _scan.HostOriginUtmNMm, _scan.HostOriginUtmElMm, _scan.HostTrueNorthDeg);
+                try { Clipboard.SetText(clip); } catch { }
+                MessageBox.Show("مختصات UTM مبدا داخلی Revit در کلیپ‌بورد کپی شد:\r\n" + clip, "Revit UTM Coordinates", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            };
             scanBar.Controls.Add(_lblScanStats);
+            scanBar.Controls.Add(lblHostUtm);
+            scanBar.Controls.Add(btnCopyUtm);
 
             // ================= BODY: ELEVATIONS TABLE + SETTINGS =================
             var body = new System.Windows.Forms.Panel
@@ -357,11 +390,27 @@ namespace PipingIso.Revit
                     e.Graphics.DrawLine(p, 0, 0, footer.Width, 0);
             };
 
+            var btnAlignUtm = new Button
+            {
+                Text = "⊕ سوار کردن IFC روی UTM",
+                Location = new System.Drawing.Point(12, 11),
+                Width = 176,
+                Height = 38
+            };
+            VfrBrandingBar.StyleModernButton(btnAlignUtm, VfrBrandingBar.AccentAmber, System.Drawing.Color.White, true);
+            btnAlignUtm.Click += (s, e) =>
+            {
+                ReadOptionsFromUi();
+                ChosenAction = IfcPipingPlanDialogAction.AlignLinkedIfcsToUtm;
+                DialogResult = DialogResult.OK;
+                Close();
+            };
+
             var btnTagActive = new Button
             {
-                Text = "تگ‌گذاری نمای فعلی (Plan / Section)",
-                Location = new System.Drawing.Point(14, 11),
-                Width = 226,
+                Text = "تگ‌گذاری نمای فعلی",
+                Location = new System.Drawing.Point(194, 11),
+                Width = 148,
                 Height = 38
             };
             VfrBrandingBar.StyleModernButton(btnTagActive, VfrBrandingBar.AccentBlue, System.Drawing.Color.White, true);
@@ -375,9 +424,9 @@ namespace PipingIso.Revit
 
             var btnPickSec = new Button
             {
-                Text = "ترسیم سکشن دستی (۲ کلیک در پلان)",
-                Location = new System.Drawing.Point(248, 11),
-                Width = 224,
+                Text = "سکشن دستی (۲ کلیک)",
+                Location = new System.Drawing.Point(348, 11),
+                Width = 158,
                 Height = 38
             };
             VfrBrandingBar.StyleModernButton(btnPickSec, VfrBrandingBar.AccentPurple, System.Drawing.Color.White, true);
@@ -392,11 +441,11 @@ namespace PipingIso.Revit
             var btnGenerateAll = new Button
             {
                 Text = "» تولید پلان الویشن + تگ + سکشن",
-                Location = new System.Drawing.Point(footer.Width - 360, 11),
-                Width = 248,
+                Location = new System.Drawing.Point(footer.Width - 344, 11),
+                Width = 242,
                 Height = 38,
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
-                Font = new Font("Segoe UI", 9.2F, FontStyle.Bold)
+                Font = new Font("Segoe UI", 9.0F, FontStyle.Bold)
             };
             VfrBrandingBar.StyleModernButton(btnGenerateAll, VfrBrandingBar.AccentGreen, System.Drawing.Color.White, true);
             btnGenerateAll.Click += (s, e) =>
@@ -410,15 +459,15 @@ namespace PipingIso.Revit
             var btnClose = new Button
             {
                 Text = "بستن",
-                Location = new System.Drawing.Point(footer.Width - 102, 11),
-                Width = 88,
+                Location = new System.Drawing.Point(footer.Width - 94, 11),
+                Width = 80,
                 Height = 38,
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Right
             };
             VfrBrandingBar.StyleSecondaryButton(btnClose);
             btnClose.Click += (s, e) => { DialogResult = DialogResult.Cancel; Close(); };
 
-            footer.Controls.AddRange(new System.Windows.Forms.Control[] { btnTagActive, btnPickSec, btnGenerateAll, btnClose });
+            footer.Controls.AddRange(new System.Windows.Forms.Control[] { btnAlignUtm, btnTagActive, btnPickSec, btnGenerateAll, btnClose });
 
             var sponsorBar = VfrBrandingBar.CreateSponsorFooterBar();
 
@@ -541,6 +590,11 @@ namespace PipingIso.Revit
                     {
                         RevitIfcPipingPlanEngine.CreateCustomTwoPointSection(uidoc, scan.Runs, dlg.ResultOptions, out statusMsg);
                         TaskDialog.Show("Piping Tools — Custom IFC Section", statusMsg);
+                    }
+                    else if (dlg.ChosenAction == IfcPipingPlanDialogAction.AlignLinkedIfcsToUtm)
+                    {
+                        RevitIfcPipingPlanEngine.AlignLinkedIfcsToHostUtm(uidoc, out statusMsg);
+                        TaskDialog.Show("Piping Tools — Align Linked IFC to Revit UTM", statusMsg);
                     }
                 }
                 return Result.Succeeded;

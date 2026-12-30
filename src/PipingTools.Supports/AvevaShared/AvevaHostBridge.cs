@@ -1975,11 +1975,15 @@ namespace VfrPipeSupport.Aveva
 
                 string schemaLabel = options.UseIfc4 ? "IFC4 Reference View" : "IFC2x3 Coordination View 2.0";
                 string coordSummary = options.CoordinateMode == IfcCoordinateMode.PdmsWorldOriginal
-                    ? "مختصات اصلی PDMS World (بدون جابه‌جایی)"
-                    : string.Format(CultureInfo.InvariantCulture,
-                        "تبدیل به Revit (0,0) — مبدا PDMS: E={0:0.#}, N={1:0.#}, EL={2:0.#}mm -> تراز پایه رویت: {3:0.#}mm (زاویه {4:0.##}°)",
-                        stats.AppliedOriginEMm, stats.AppliedOriginNMm, stats.AppliedOriginZMm,
-                        stats.TargetRevitBaseElMm, stats.PlanRotationDeg);
+                    ? "مختصات خام PDMS World (بدون جابه‌جایی)"
+                    : (options.CoordinateMode == IfcCoordinateMode.UtmSharedCoordinates
+                        ? string.Format(CultureInfo.InvariantCulture,
+                            "UTM / Shared Coordinates (Zone {0}) — IfcSite/MapConversion: E={1:0.#}, N={2:0.#}, EL={3:0.#}mm",
+                            options.UtmZone ?? "39N", stats.UtmSitePlacementEMm, stats.UtmSitePlacementNMm, stats.UtmSitePlacementZMm)
+                        : string.Format(CultureInfo.InvariantCulture,
+                            "تبدیل به Revit (0,0) — مبدا PDMS: E={0:0.#}, N={1:0.#}, EL={2:0.#}mm -> تراز پایه رویت: {3:0.#}mm (زاویه {4:0.##}°)",
+                            stats.AppliedOriginEMm, stats.AppliedOriginNMm, stats.AppliedOriginZMm,
+                            stats.TargetRevitBaseElMm, stats.PlanRotationDeg));
                 statusMessage = string.Format(
                     "مدل سه‌بعدی استاندارد {0} خطوط لوله با موفقیت تولید شد:\r\n" +
                     "• مختصات و تراز: {7}\r\n" +

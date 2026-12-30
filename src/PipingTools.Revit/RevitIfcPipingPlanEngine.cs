@@ -16,6 +16,7 @@ namespace PipingIso.Revit
         public int DistinctLineCount { get; set; }
         public int LinkedIfcElementCount { get; set; }
         public int LocalIfcOrPipeCount { get; set; }
+        public int RevitLinkCount { get; set; }
         public double MinXMm { get; set; }
         public double MaxXMm { get; set; }
         public double MinYMm { get; set; }
@@ -24,6 +25,12 @@ namespace PipingIso.Revit
         public double MaxZMm { get; set; }
         public double DetectedPdmsDatumOffsetMm { get; set; }
         public double DominantRackAngleDeg { get; set; }
+        // Host Revit Shared Coordinates (UTM at Revit Internal Origin)
+        public double HostOriginUtmEMm { get; set; }
+        public double HostOriginUtmNMm { get; set; }
+        public double HostOriginUtmElMm { get; set; }
+        public double HostTrueNorthDeg { get; set; }
+        public bool HostHasUtmSharedCoords => Math.Abs(HostOriginUtmEMm) > 1000.0 || Math.Abs(HostOriginUtmNMm) > 1000.0;
     }
 
     public sealed class RevitIfcPipingPlanBuildReport
@@ -58,6 +65,21 @@ namespace PipingIso.Revit
                 IncludeNonVisibleObjects = false
             };
 
+            // 0. Read Host Revit Project Shared Coordinates (UTM / Survey Point at Internal Origin)
+            try
+            {
+                ProjectLocation loc = doc.ActiveProjectLocation;
+                if (loc != null)
+                {
+                    ProjectPosition p0 = loc.GetProjectPosition(XYZ.Zero);
+                    summary.HostOriginUtmEMm = p0.EastWest * MmPerFt;
+                    summary.HostOriginUtmNMm = p0.NorthSouth * MmPerFt;
+                    summary.HostOriginUtmElMm = p0.Elevation * MmPerFt;
+                    summary.HostTrueNorthDeg = p0.Angle * 180.0 / Math.PI;
+                }
+            }
+            catch { }
+
             // 1. Scan Active Document elements (Open IFC, Import IFC DirectShapes, and native Revit Pipes/Valves/Equipment)
             ScanSingleDocument(doc, Transform.Identity, false, "(Active Model)", geomOpts, summary);
 
@@ -65,6 +87,7 @@ namespace PipingIso.Revit
             foreach (RevitLinkInstance linkInst in new FilteredElementCollector(doc)
                 .OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>())
             {
+                summary.RevitLinkCount++;
                 Document linkDoc = null;
                 try { linkDoc = linkInst.GetLinkDocument(); } catch { }
                 if (linkDoc == null) continue;
@@ -692,6 +715,164 @@ namespace PipingIso.Revit
                 statusMessage = string.Format("سکشن '{0}' با {1} تگ خودکار روی لوله‌های برش‌خورده ساخته شد.", created.Name, tagsPlaced);
             }
             return created;
+        }
+
+        /// <summary>
+        /// Aligns linked IFC models (RevitLinkInstance) directly onto the host Revit document's UTM / Shared Coordinates!
+        /// Reads UTM_Easting_mm / UTM_Northing_mm / UTM_Elevation_mm (from Pset_PdmsPipingCommon or the link's own IfcSite ProjectPosition)
+        /// and transforms each IFC link with sub-millimeter precision onto the host Revit Shared Coordinate system (including True North rotation).
+        /// </summary>
+        public static int AlignLinkedIfcsToHostUtm(UIDocument uidoc, out string statusMessage)
+        {
+            statusMessage = "";
+            if (uidoc == null || uidoc.Document == null)
+            {
+                statusMessage = "هیچ پروژه فعالی در Revit باز نیست.";
+                return 0;
+            }
+
+            Document doc = uidoc.Document;
+            ProjectLocation hostLoc = doc.ActiveProjectLocation;
+            if (hostLoc == null)
+            {
+                statusMessage = "پروژه فعلی فاقد Shared Coordinates (ActiveProjectLocation) است.";
+                return 0;
+            }
+
+            // Compute exact 2D orthonormal mapping between Revit Internal (X, Y) and Shared UTM (E, N)
+            ProjectPosition p0 = hostLoc.GetProjectPosition(XYZ.Zero);
+            ProjectPosition px = hostLoc.GetProjectPosition(new XYZ(1.0, 0.0, 0.0));
+            ProjectPosition py = hostLoc.GetProjectPosition(new XYZ(0.0, 1.0, 0.0));
+
+            double hostE0Mm = p0.EastWest * MmPerFt;
+            double hostN0Mm = p0.NorthSouth * MmPerFt;
+            double hostZ0Mm = p0.Elevation * MmPerFt;
+
+            double uE = px.EastWest - p0.EastWest;
+            double uN = px.NorthSouth - p0.NorthSouth;
+            double vE = py.EastWest - p0.EastWest;
+            double vN = py.NorthSouth - p0.NorthSouth;
+            double targetRotRad = Math.Atan2(vE, uE);
+
+            var links = new FilteredElementCollector(doc)
+                .OfClass(typeof(RevitLinkInstance))
+                .Cast<RevitLinkInstance>()
+                .ToList();
+
+            if (links.Count == 0)
+            {
+                statusMessage = "هیچ لینک IFC (RevitLinkInstance) در پروژه یافت نشد.\r\n" +
+                                "راهنما: در Revit از منوی Insert -> Link IFC فایل IFC خروجی PDMS را لینک کنید، سپس این دکمه را بزنید تا دقیق روی UTM رویت سوار شود.";
+                return 0;
+            }
+
+            int alignedCount = 0;
+            var details = new List<string>();
+
+            using (var tx = new Transaction(doc, "PipingTools: Align Linked IFC to Revit UTM Shared Coordinates"))
+            {
+                tx.Start();
+
+                foreach (var linkInst in links)
+                {
+                    Document linkDoc = null;
+                    try { linkDoc = linkInst.GetLinkDocument(); } catch { }
+                    if (linkDoc == null) continue;
+
+                    // 1. Read embedded UTM anchor from Pset_PdmsPipingCommon (UTM_Easting_mm / PDMS_OriginShift_E_mm)
+                    double? ifcUtmE = null, ifcUtmN = null, ifcUtmZ = null;
+                    string coordSys = "";
+                    foreach (Element el in new FilteredElementCollector(linkDoc).WhereElementIsNotElementType())
+                    {
+                        double? ue = ReadParamDouble(el, "UTM_Easting_mm") ?? ReadParamDouble(el, "PDMS_OriginShift_E_mm");
+                        double? un = ReadParamDouble(el, "UTM_Northing_mm") ?? ReadParamDouble(el, "PDMS_OriginShift_N_mm");
+                        double? uz = ReadParamDouble(el, "UTM_Elevation_mm") ?? ReadParamDouble(el, "PDMS_OriginShift_EL_mm");
+                        if (ue.HasValue && un.HasValue && (Math.Abs(ue.Value) > 1.0 || Math.Abs(un.Value) > 1.0))
+                        {
+                            ifcUtmE = ue.Value;
+                            ifcUtmN = un.Value;
+                            ifcUtmZ = uz ?? 0.0;
+                            coordSys = ReadParamString(el, "CoordinateSystem");
+                            break;
+                        }
+                    }
+
+                    // 2. Fallback: read link's own ProjectPosition (populated by Revit from IfcSite / IfcMapConversion!)
+                    if (!ifcUtmE.HasValue || !ifcUtmN.HasValue)
+                    {
+                        try
+                        {
+                            ProjectLocation lLoc = linkDoc.ActiveProjectLocation;
+                            if (lLoc != null)
+                            {
+                                ProjectPosition lp0 = lLoc.GetProjectPosition(XYZ.Zero);
+                                if (Math.Abs(lp0.EastWest) > 0.01 || Math.Abs(lp0.NorthSouth) > 0.01)
+                                {
+                                    ifcUtmE = lp0.EastWest * MmPerFt;
+                                    ifcUtmN = lp0.NorthSouth * MmPerFt;
+                                    ifcUtmZ = lp0.Elevation * MmPerFt;
+                                    coordSys = "IFCSITE_SHARED";
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+
+                    if (!ifcUtmE.HasValue || !ifcUtmN.HasValue)
+                    {
+                        details.Add("• " + linkInst.Name + ": متادیتای UTM یافت نشد (رد شد).");
+                        continue;
+                    }
+
+                    // Convert IFC UTM anchor (mm) -> Host Revit Internal Coordinates (ft)
+                    double dEMm = ifcUtmE.Value - hostE0Mm;
+                    double dNMm = ifcUtmN.Value - hostN0Mm;
+                    double dZMm = (ifcUtmZ ?? 0.0) - hostZ0Mm;
+
+                    double targetXFt = (dEMm * uE + dNMm * uN) / MmPerFt;
+                    double targetYFt = (dEMm * vE + dNMm * vN) / MmPerFt;
+                    double targetZFt = dZMm / MmPerFt;
+                    XYZ targetOrigin = new XYZ(targetXFt, targetYFt, targetZFt);
+
+                    Transform curXf = linkInst.GetTotalTransform();
+                    XYZ curOrigin = curXf.Origin;
+                    double curRotRad = Math.Atan2(curXf.BasisX.Y, curXf.BasisX.X);
+                    double rotDelta = targetRotRad - curRotRad;
+
+                    bool wasPinned = linkInst.Pinned;
+                    if (wasPinned) linkInst.Pinned = false;
+
+                    // Rotate around current origin first (if True North angle differs), then translate to exact target UTM point
+                    if (Math.Abs(rotDelta) > 1e-5)
+                    {
+                        Line axisZ = Line.CreateBound(curOrigin, curOrigin + XYZ.BasisZ);
+                        ElementTransformUtils.RotateElement(doc, linkInst.Id, axisZ, rotDelta);
+                        curXf = linkInst.GetTotalTransform();
+                        curOrigin = curXf.Origin;
+                    }
+
+                    XYZ moveVec = targetOrigin - curOrigin;
+                    if (moveVec.GetLength() > 1e-4)
+                    {
+                        ElementTransformUtils.MoveElement(doc, linkInst.Id, moveVec);
+                    }
+
+                    if (wasPinned) linkInst.Pinned = true;
+                    alignedCount++;
+                    details.Add(string.Format(CultureInfo.InvariantCulture,
+                        "• {0} ({1}): جابه‌جایی dX={2:0.0}m, dY={3:0.0}m, dZ={4:0.0}m روی UTM (E={5:0.0}m, N={6:0.0}m)",
+                        linkInst.Name, string.IsNullOrEmpty(coordSys) ? "UTM" : coordSys,
+                        moveVec.X * 0.3048, moveVec.Y * 0.3048, moveVec.Z * 0.3048,
+                        ifcUtmE.Value / 1000.0, ifcUtmN.Value / 1000.0));
+                }
+
+                tx.Commit();
+            }
+
+            statusMessage = alignedCount > 0
+                ? string.Format("تراز UTM روی {0} لینک IFC با موفقیت انجام شد (قابل بازگشت با Ctrl+Z):\r\n{1}", alignedCount, string.Join("\r\n", details))
+                : "لینکی برای تراز UTM یافت نشد:\r\n" + string.Join("\r\n", details);
+            return alignedCount;
         }
 
         private static ViewSection CreateRevitSectionView(Document doc, ElementId sectionTypeId, IfcSectionBoxSpec spec, int scale)

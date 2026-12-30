@@ -9,14 +9,16 @@ namespace VfrPipeSupport.Core.Engine
 {
     public enum IfcCoordinateMode
     {
+        /// <summary>Preserves true UTM / Plant Shared Coordinates (writes exact UTM into IfcSite LocalPlacement, IFC4 IfcProjectedCRS/IfcMapConversion &amp; Pset_PdmsPipingCommon so Revit aligns directly onto UTM Shared Coordinates without 20-mile distortion).</summary>
+        UtmSharedCoordinates = 0,
         /// <summary>Automatically shifts the plan bounding-box center (E, N) to Revit (0, 0) and elevation to TargetRevitBaseElMm.</summary>
-        RevitAutoCenterZero = 0,
+        RevitAutoCenterZero = 1,
         /// <summary>Automatically shifts the plan South-West minimum corner (minE, minN) to Revit (0, 0) and elevation to TargetRevitBaseElMm.</summary>
-        RevitAutoMinCornerZero = 1,
-        /// <summary>Uses explicit user PDMS Reference Point (RefOriginEMm, RefOriginNMm, PlantBaseDatumElMm) mapped to Revit (0, 0, TargetRevitBaseElMm).</summary>
-        RevitCustomOrigin = 2,
-        /// <summary>Preserves raw PDMS World coordinates without any translation or rotation.</summary>
-        PdmsWorldOriginal = 3
+        RevitAutoMinCornerZero = 2,
+        /// <summary>Uses explicit user PDMS/Revit Reference Point (RefOriginEMm, RefOriginNMm, PlantBaseDatumElMm) mapped to Revit (0, 0, TargetRevitBaseElMm).</summary>
+        RevitCustomOrigin = 3,
+        /// <summary>Preserves raw PDMS World coordinates directly on every vertex without any translation or rotation.</summary>
+        PdmsWorldOriginal = 4
     }
 
     public sealed class PdmsIfcExportOptions
@@ -33,11 +35,15 @@ namespace VfrPipeSupport.Core.Engine
         /// <summary>Optional filter set of PDMS pipe names (if null or empty, exports all pipes in the RVM).</summary>
         public HashSet<string> SelectedPipeNames { get; set; }
 
-        // --- Revit (0,0) Coordinate & Elevation Alignment ---
+        // --- UTM Shared Coordinates & Revit (0,0) Elevation Alignment ---
         public IfcCoordinateMode CoordinateMode { get; set; }
-        /// <summary>Manual PDMS reference Easting (mm) mapped to Revit X=0 when CoordinateMode == RevitCustomOrigin.</summary>
+        /// <summary>UTM Zone identifier for IFC4 IfcProjectedCRS &amp; Pset metadata (e.g. "39N", "38N", "40N", "41N").</summary>
+        public string UtmZone { get; set; }
+        /// <summary>When true in UtmSharedCoordinates mode, places geometry locally near (0,0) and stores exact UTM on IfcSite LocalPlacement + IfcMapConversion (prevents Revit 20-mile distortion while keeping 100% exact UTM Shared Coordinates).</summary>
+        public bool UseSiteLocalPlacementForUtm { get; set; }
+        /// <summary>Manual PDMS reference Easting (mm) mapped to Revit X=0 when CoordinateMode == RevitCustomOrigin, OR additive UTM Easting shift in UtmSharedCoordinates mode (default 0).</summary>
         public double RefOriginEMm { get; set; }
-        /// <summary>Manual PDMS reference Northing (mm) mapped to Revit Y=0 when CoordinateMode == RevitCustomOrigin.</summary>
+        /// <summary>Manual PDMS reference Northing (mm) mapped to Revit Y=0 when CoordinateMode == RevitCustomOrigin, OR additive UTM Northing shift in UtmSharedCoordinates mode (default 0).</summary>
         public double RefOriginNMm { get; set; }
         /// <summary>When true, PlantBaseDatumElMm (e.g. 100000mm for EL+100.000m) maps to TargetRevitBaseElMm. When false, lowest pipe BOP maps to TargetRevitBaseElMm.</summary>
         public bool UseCustomPlantDatumEl { get; set; }
@@ -45,7 +51,7 @@ namespace VfrPipeSupport.Core.Engine
         public double PlantBaseDatumElMm { get; set; }
         /// <summary>Target Revit Base Elevation in mm (default 0 mm = Revit Level 0.000).</summary>
         public double TargetRevitBaseElMm { get; set; }
-        /// <summary>Optional plan rotation around Z axis in degrees (CCW positive) for Project North alignment.</summary>
+        /// <summary>Optional plan rotation around Z axis in degrees (CCW positive) for Project North / True North alignment.</summary>
         public double PlanRotationDeg { get; set; }
 
         public PdmsIfcExportOptions()
@@ -58,7 +64,9 @@ namespace VfrPipeSupport.Core.Engine
             ProjectName = "PDMS Piping BIM Model";
             AuthorEmail = LineClassColorManager.DeveloperEmail;
             OrganizationName = "Vista Faraz Bam Co.";
-            CoordinateMode = IfcCoordinateMode.RevitAutoCenterZero;
+            CoordinateMode = IfcCoordinateMode.UtmSharedCoordinates;
+            UtmZone = "39N";
+            UseSiteLocalPlacementForUtm = true;
             RefOriginEMm = 0.0;
             RefOriginNMm = 0.0;
             UseCustomPlantDatumEl = false;
@@ -86,6 +94,9 @@ namespace VfrPipeSupport.Core.Engine
         public double AppliedOriginEMm { get; set; }
         public double AppliedOriginNMm { get; set; }
         public double AppliedOriginZMm { get; set; }
+        public double UtmSitePlacementEMm { get; set; }
+        public double UtmSitePlacementNMm { get; set; }
+        public double UtmSitePlacementZMm { get; set; }
         public double TargetRevitBaseElMm { get; set; }
         public double PlanRotationDeg { get; set; }
         public double TransformedMinXMm { get; set; }
@@ -386,10 +397,18 @@ namespace VfrPipeSupport.Core.Engine
             public double CosA;
             public double SinA;
             public bool IsIdentity;
+            public bool IsUtmSharedMode;
+            public double SitePlacementEMm;
+            public double SitePlacementNMm;
+            public double SitePlacementZMm;
+            public double UtmAnchorEMm;
+            public double UtmAnchorNMm;
+            public double UtmAnchorZMm;
+            public string UtmZone;
 
             public static IfcCoordTransform Identity()
             {
-                return new IfcCoordTransform { CosA = 1.0, SinA = 0.0, IsIdentity = true };
+                return new IfcCoordTransform { CosA = 1.0, SinA = 0.0, IsIdentity = true, UtmZone = "39N" };
             }
 
             public Vec3D ApplyPoint(Vec3D p)
@@ -415,11 +434,16 @@ namespace VfrPipeSupport.Core.Engine
             PdmsIfcExportOptions options,
             PdmsIfcExportStats stats)
         {
+            string utmZone = (options != null && !string.IsNullOrEmpty(options.UtmZone)) ? options.UtmZone.Trim().ToUpperInvariant() : "39N";
+
             if (options == null || options.CoordinateMode == IfcCoordinateMode.PdmsWorldOriginal)
             {
                 stats.AppliedOriginEMm = 0.0;
                 stats.AppliedOriginNMm = 0.0;
                 stats.AppliedOriginZMm = 0.0;
+                stats.UtmSitePlacementEMm = 0.0;
+                stats.UtmSitePlacementNMm = 0.0;
+                stats.UtmSitePlacementZMm = 0.0;
                 stats.TargetRevitBaseElMm = 0.0;
                 stats.PlanRotationDeg = 0.0;
                 return IfcCoordTransform.Identity();
@@ -451,18 +475,68 @@ namespace VfrPipeSupport.Core.Engine
             double origE = 0.0;
             double origN = 0.0;
             double origZ = 0.0;
+            double targetBaseEl = options.TargetRevitBaseElMm;
+            bool isUtmMode = (options.CoordinateMode == IfcCoordinateMode.UtmSharedCoordinates);
+            double siteE = 0.0, siteN = 0.0, siteZ = 0.0;
+            double utmAnchorE = 0.0, utmAnchorN = 0.0, utmAnchorZ = 0.0;
 
-            if (options.CoordinateMode == IfcCoordinateMode.RevitCustomOrigin)
+            if (isUtmMode)
+            {
+                double addE = options.RefOriginEMm;
+                double addN = options.RefOriginNMm;
+                double datumDeltaZ = options.UseCustomPlantDatumEl ? (-options.PlantBaseDatumElMm + options.TargetRevitBaseElMm) : 0.0;
+
+                if (options.UseSiteLocalPlacementForUtm && hasAny)
+                {
+                    // Keep mesh vertices clean near local (0,0,0) and store EXACT UTM on IfcSite LocalPlacement + IFC4 IfcMapConversion!
+                    // World UTM = SitePlacement + LocalVertex = Exact PDMS UTM (+ optional additive shift).
+                    origE = Math.Round(0.5 * (minE + maxE), 1);
+                    origN = Math.Round(0.5 * (minN + maxN), 1);
+                    origZ = options.UseCustomPlantDatumEl ? options.PlantBaseDatumElMm : Math.Round(minU, 1);
+                    targetBaseEl = 0.0;
+
+                    siteE = origE + addE;
+                    siteN = origN + addN;
+                    siteZ = options.UseCustomPlantDatumEl ? options.TargetRevitBaseElMm : origZ;
+
+                    utmAnchorE = siteE;
+                    utmAnchorN = siteN;
+                    utmAnchorZ = siteZ;
+                }
+                else
+                {
+                    // Direct raw UTM vertices (no local shift, optional additive UTM offset)
+                    origE = -addE;
+                    origN = -addN;
+                    origZ = -datumDeltaZ;
+                    targetBaseEl = 0.0;
+
+                    siteE = 0.0;
+                    siteN = 0.0;
+                    siteZ = 0.0;
+
+                    utmAnchorE = hasAny ? (0.5 * (minE + maxE) + addE) : addE;
+                    utmAnchorN = hasAny ? (0.5 * (minN + maxN) + addN) : addN;
+                    utmAnchorZ = hasAny ? (minU + datumDeltaZ) : datumDeltaZ;
+                }
+            }
+            else if (options.CoordinateMode == IfcCoordinateMode.RevitCustomOrigin)
             {
                 origE = options.RefOriginEMm;
                 origN = options.RefOriginNMm;
                 origZ = options.UseCustomPlantDatumEl ? options.PlantBaseDatumElMm : (hasAny ? Math.Round(minU, 1) : 0.0);
+                utmAnchorE = origE;
+                utmAnchorN = origN;
+                utmAnchorZ = origZ;
             }
             else if (options.CoordinateMode == IfcCoordinateMode.RevitAutoMinCornerZero && hasAny)
             {
                 origE = Math.Round(minE, 1);
                 origN = Math.Round(minN, 1);
                 origZ = options.UseCustomPlantDatumEl ? options.PlantBaseDatumElMm : Math.Round(minU, 1);
+                utmAnchorE = origE;
+                utmAnchorN = origN;
+                utmAnchorZ = origZ;
             }
             else if (hasAny)
             {
@@ -470,6 +544,9 @@ namespace VfrPipeSupport.Core.Engine
                 origE = Math.Round(0.5 * (minE + maxE), 1);
                 origN = Math.Round(0.5 * (minN + maxN), 1);
                 origZ = options.UseCustomPlantDatumEl ? options.PlantBaseDatumElMm : Math.Round(minU, 1);
+                utmAnchorE = origE;
+                utmAnchorN = origN;
+                utmAnchorZ = origZ;
             }
 
             double rad = options.PlanRotationDeg * Math.PI / 180.0;
@@ -478,17 +555,28 @@ namespace VfrPipeSupport.Core.Engine
                 OriginEMm = origE,
                 OriginNMm = origN,
                 OriginZMm = origZ,
-                TargetBaseElMm = options.TargetRevitBaseElMm,
+                TargetBaseElMm = targetBaseEl,
                 RotationDeg = options.PlanRotationDeg,
                 CosA = Math.Cos(rad),
                 SinA = Math.Sin(rad),
-                IsIdentity = false
+                IsIdentity = false,
+                IsUtmSharedMode = isUtmMode,
+                SitePlacementEMm = siteE,
+                SitePlacementNMm = siteN,
+                SitePlacementZMm = siteZ,
+                UtmAnchorEMm = utmAnchorE,
+                UtmAnchorNMm = utmAnchorN,
+                UtmAnchorZMm = utmAnchorZ,
+                UtmZone = utmZone
             };
 
             stats.AppliedOriginEMm = origE;
             stats.AppliedOriginNMm = origN;
             stats.AppliedOriginZMm = origZ;
-            stats.TargetRevitBaseElMm = options.TargetRevitBaseElMm;
+            stats.UtmSitePlacementEMm = siteE;
+            stats.UtmSitePlacementNMm = siteN;
+            stats.UtmSitePlacementZMm = siteZ;
+            stats.TargetRevitBaseElMm = targetBaseEl;
             stats.PlanRotationDeg = options.PlanRotationDeg;
 
             if (hasAny)
@@ -1047,7 +1135,11 @@ namespace VfrPipeSupport.Core.Engine
                 int idWorldAxis = b.Add(string.Format("IFCAXIS2PLACEMENT3D(#{0},#{1},#{2})", idOrigin, idDirZ, idDirX));
                 int idWorldPlacement = b.Add(string.Format("IFCLOCALPLACEMENT($,#{0})", idWorldAxis));
 
-                int idGeomCtx = b.Add(string.Format("IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#{0},$)", idWorldAxis));
+                // True North direction on Geometric Context (accounts for optional PlanRotationDeg)
+                double tnX = -xform.SinA;
+                double tnY = xform.CosA;
+                int idTrueNorth = b.Add(string.Format("IFCDIRECTION(({0},{1}))", IfcStepBuilder.FN(tnX), IfcStepBuilder.FN(tnY)));
+                int idGeomCtx = b.Add(string.Format("IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#{0},#{1})", idWorldAxis, idTrueNorth));
                 int idBodyCtx = b.Add(string.Format("IFCGEOMETRICREPRESENTATIONSUBCONTEXT('Body','Model',*,*,*,*,#{0},$,.MODEL_VIEW.,$)", idGeomCtx));
 
                 int idUnitLen = b.Add("IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.)");
@@ -1056,13 +1148,44 @@ namespace VfrPipeSupport.Core.Engine
                 int idUnitAng = b.Add("IFCSIUNIT(*,.PLANEANGLEUNIT.,$,.RADIAN.)");
                 int idUnits = b.Add(string.Format("IFCUNITASSIGNMENT((#{0},#{1},#{2},#{3}))", idUnitLen, idUnitArea, idUnitVol, idUnitAng));
 
+                // Official IFC4 Georeferencing (IfcProjectedCRS + IfcMapConversion) for UTM Shared Coordinates!
+                if (options.UseIfc4 && xform.IsUtmSharedMode)
+                {
+                    string epsg = ResolveUtmEpsgCode(xform.UtmZone);
+                    string crsDesc = "WGS 84 / UTM zone " + (string.IsNullOrEmpty(xform.UtmZone) ? "39N" : xform.UtmZone);
+                    int idCrs = b.Add(string.Format("IFCPROJECTEDCRS('{0}','{1}','WGS84','WGS84','UTM','{2}',#{3})",
+                        EscapeStepString(epsg), EscapeStepString(crsDesc), EscapeStepString(xform.UtmZone ?? "39N"), idUnitLen));
+                    b.Add(string.Format("IFCMAPCONVERSION(#{0},#{1},{2},{3},{4},{5},{6},1.)",
+                        idGeomCtx, idCrs,
+                        IfcStepBuilder.F(xform.SitePlacementEMm),
+                        IfcStepBuilder.F(xform.SitePlacementNMm),
+                        IfcStepBuilder.F(xform.SitePlacementZMm),
+                        IfcStepBuilder.FN(xform.CosA),
+                        IfcStepBuilder.FN(xform.SinA)));
+                }
+
+                // Site Placement: in UTM Shared Coordinates with Site Local Placement, put exact UTM on IFCSITE ObjectPlacement
+                // and make Building, Storeys & Piping Elements relative to IFCSITE so Revit reads UTM Shared Coordinates cleanly!
+                int idSitePlacement = idWorldPlacement;
+                int idElementPlacement = idWorldPlacement;
+                if (xform.IsUtmSharedMode && (Math.Abs(xform.SitePlacementEMm) > 0.1 || Math.Abs(xform.SitePlacementNMm) > 0.1 || Math.Abs(xform.SitePlacementZMm) > 0.1))
+                {
+                    int idSitePt = b.Add(string.Format("IFCCARTESIANPOINT(({0},{1},{2}))",
+                        IfcStepBuilder.F(xform.SitePlacementEMm),
+                        IfcStepBuilder.F(xform.SitePlacementNMm),
+                        IfcStepBuilder.F(xform.SitePlacementZMm)));
+                    int idSiteAxis = b.Add(string.Format("IFCAXIS2PLACEMENT3D(#{0},#{1},#{2})", idSitePt, idDirZ, idDirX));
+                    idSitePlacement = b.Add(string.Format("IFCLOCALPLACEMENT($,#{0})", idSiteAxis));
+                    idElementPlacement = b.Add(string.Format("IFCLOCALPLACEMENT(#{0},#{1})", idSitePlacement, idWorldAxis));
+                }
+
                 int idProject = b.Add(string.Format("IFCPROJECT('{0}',#{1},'{2}','PDMS 3D Piping BIM Export',$,$,$,(#{3}),#{4})",
                     MakeIfcGuid("PROJ:" + escProj), idOwnHist, escProj, idGeomCtx, idUnits));
 
                 int idSite = b.Add(string.Format("IFCSITE('{0}',#{1},'Plant Site',$,$,#{2},$,$,.ELEMENT.,$,$,$,$,$)",
-                    MakeIfcGuid("SITE:MAIN"), idOwnHist, idWorldPlacement));
+                    MakeIfcGuid("SITE:MAIN"), idOwnHist, idSitePlacement));
                 int idBuilding = b.Add(string.Format("IFCBUILDING('{0}',#{1},'Piping Plant',$,$,#{2},$,$,.ELEMENT.,$,$,$)",
-                    MakeIfcGuid("BLDG:MAIN"), idOwnHist, idWorldPlacement));
+                    MakeIfcGuid("BLDG:MAIN"), idOwnHist, idElementPlacement));
 
                 b.Add(string.Format("IFCRELAGGREGATES('{0}',#{1},$,$,#{2},(#{3}))",
                     MakeIfcGuid("REL:PROJ_SITE"), idOwnHist, idProject, idSite));
@@ -1270,25 +1393,25 @@ namespace VfrPipeSupport.Core.Engine
                     if (ifcEntity == "IFCBUILDINGELEMENTPROXY")
                     {
                         elemId = b.Add(string.Format("IFCBUILDINGELEMENTPROXY('{0}',#{1},'{2}','{3}','{4}',#{5},#{6},'{7}',.ELEMENT.)",
-                            guid, idOwnHist, escName, escDesc, escType, idWorldPlacement, prodShapeId, escTag));
+                            guid, idOwnHist, escName, escDesc, escType, idElementPlacement, prodShapeId, escTag));
                     }
                     else
                     {
                         elemId = b.Add(string.Format(options.UseIfc4
                             ? "{0}('{1}',#{2},'{3}','{4}','{5}',#{6},#{7},'{8}',$)"
                             : "{0}('{1}',#{2},'{3}','{4}','{5}',#{6},#{7},'{8}')",
-                            ifcEntity, guid, idOwnHist, escName, escDesc, escType, idWorldPlacement, prodShapeId, escTag));
+                            ifcEntity, guid, idOwnHist, escName, escDesc, escType, idElementPlacement, prodShapeId, escTag));
                     }
 
                     stats.ExportedElements++;
 
-                    // Spatial Storey (PDMS ZONE) placed at TargetRevitBaseElMm so Revit creates the Level cleanly
+                    // Spatial Storey (PDMS ZONE) placed relative to Site Placement at TargetRevitBaseElMm
                     string zKey = string.IsNullOrEmpty(el.ZoneName) ? "/PIPING-ZONE" : el.ZoneName;
                     int storeyId;
                     if (!zoneStoreyIds.TryGetValue(zKey, out storeyId))
                     {
                         storeyId = b.Add(string.Format("IFCBUILDINGSTOREY('{0}',#{1},'{2}','PDMS Zone',$,#{3},$,$,.ELEMENT.,{4})",
-                            MakeIfcGuid("ZONE:" + zKey), idOwnHist, EscapeStepString(zKey), idWorldPlacement,
+                            MakeIfcGuid("ZONE:" + zKey), idOwnHist, EscapeStepString(zKey), idElementPlacement,
                             IfcStepBuilder.F(xform.IsIdentity ? 0.0 : xform.TargetBaseElMm)));
                         zoneStoreyIds[zKey] = storeyId;
                         zoneElements[zKey] = new List<int>();
@@ -1344,7 +1467,13 @@ namespace VfrPipeSupport.Core.Engine
                         MakeIfcGuid("RELGRP:" + kv.Key), idOwnHist, JoinRefs(kv.Value), sysId));
                 }
 
-                // Emit Pset_PdmsPipingCommon engineering properties + Revit Coordinate Datum Metadata
+                // Emit Pset_PdmsPipingCommon engineering properties + UTM Shared Coordinates & Revit Datum Metadata
+                string coordSysTag = xform.IsUtmSharedMode ? "UTM_SHARED" : (xform.IsIdentity ? "PDMS_WORLD" : "REVIT_ZERO");
+                int pCoordSys = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('CoordinateSystem',$,IFCLABEL('{0}'),$)", coordSysTag));
+                int pUtmZone = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('UTM_Zone',$,IFCLABEL('{0}'),$)", EscapeStepString(xform.UtmZone ?? "39N")));
+                int pUtmE = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('UTM_Easting_mm',$,IFCREAL({0}),$)", IfcStepBuilder.F(xform.UtmAnchorEMm)));
+                int pUtmN = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('UTM_Northing_mm',$,IFCREAL({0}),$)", IfcStepBuilder.F(xform.UtmAnchorNMm)));
+                int pUtmEl = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('UTM_Elevation_mm',$,IFCREAL({0}),$)", IfcStepBuilder.F(xform.UtmAnchorZMm)));
                 int pCoordE = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('PDMS_OriginShift_E_mm',$,IFCREAL({0}),$)", IfcStepBuilder.F(xform.IsIdentity ? 0.0 : xform.OriginEMm)));
                 int pCoordN = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('PDMS_OriginShift_N_mm',$,IFCREAL({0}),$)", IfcStepBuilder.F(xform.IsIdentity ? 0.0 : xform.OriginNMm)));
                 int pCoordZ = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('PDMS_OriginShift_EL_mm',$,IFCREAL({0}),$)", IfcStepBuilder.F(xform.IsIdentity ? 0.0 : xform.OriginZMm)));
@@ -1364,8 +1493,8 @@ namespace VfrPipeSupport.Core.Engine
                     int p6 = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('PDMS_Zone',$,IFCLABEL('{0}'),$)", EscapeStepString(meta.ZoneName)));
                     int p7 = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('PDMS_Site',$,IFCLABEL('{0}'),$)", EscapeStepString(meta.SiteName)));
 
-                    int psetId = b.Add(string.Format("IFCPROPERTYSET('{0}',#{1},'Pset_PdmsPipingCommon',$,(#{2},#{3},#{4},#{5},#{6},#{7},#{8},#{9},#{10},#{11},#{12}))",
-                        MakeIfcGuid("PSET:" + psetIdx + ":" + kv.Key), idOwnHist, p1, p2, p3, p4, p5, p6, p7, pCoordE, pCoordN, pCoordZ, pRevitBase));
+                    int psetId = b.Add(string.Format("IFCPROPERTYSET('{0}',#{1},'Pset_PdmsPipingCommon',$,(#{2},#{3},#{4},#{5},#{6},#{7},#{8},#{9},#{10},#{11},#{12},#{13},#{14},#{15},#{16},#{17}))",
+                        MakeIfcGuid("PSET:" + psetIdx + ":" + kv.Key), idOwnHist, p1, p2, p3, p4, p5, p6, p7, pCoordSys, pUtmZone, pUtmE, pUtmN, pUtmEl, pCoordE, pCoordN, pCoordZ, pRevitBase));
                     b.Add(string.Format(options.UseIfc4
                         ? "IFCRELDEFINESBYPROPERTIES('{0}',#{1},$,$,({2}),#{3})"
                         : "IFCRELDEFINESBYPROPERTIES('{0}',#{1},$,$,({2}),#{3})",
@@ -1375,6 +1504,17 @@ namespace VfrPipeSupport.Core.Engine
                 sw.WriteLine("ENDSEC;");
                 sw.WriteLine("END-ISO-10303-21;");
             }
+        }
+
+        private static string ResolveUtmEpsgCode(string utmZone)
+        {
+            string z = (utmZone ?? "39N").Trim().ToUpperInvariant();
+            bool south = z.EndsWith("S");
+            string digits = z.TrimEnd('N', 'S');
+            int zoneNum;
+            if (!int.TryParse(digits, out zoneNum) || zoneNum < 1 || zoneNum > 60)
+                zoneNum = 39;
+            return "EPSG:" + ((south ? 32700 : 32600) + zoneNum).ToString(CultureInfo.InvariantCulture);
         }
 
         private static string ResolveIfcProductEntityName(string category, bool useIfc4)
