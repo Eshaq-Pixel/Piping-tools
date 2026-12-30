@@ -852,6 +852,50 @@ namespace PipingTools.Tests
                     try { if (System.IO.File.Exists(tmpRvmAtta)) System.IO.File.Delete(tmpRvmAtta); } catch { }
                     try { if (System.IO.File.Exists(tmpIfcAtta)) System.IO.File.Delete(tmpIfcAtta); } catch { }
                 }
+
+                // 10c. Smart Multi-Pipe Grouping (Equivalent Combined Size + Exact BOP + SpanA) + Auto-Height to Nearest Structure Below
+                {
+                    // Three parallel 4" pipes (OD=114.3mm, CL Z=3000mm -> BOP=2942.85mm) spaced 350mm laterally + 1 GS6A guide on pipe 1
+                    double pipe4Od = PipeSizeTable.FromNps("4\"").OdMm;
+                    double expectedBop = 3000.0 - pipe4Od * 0.5;
+                    var rawMulti = new List<ParsedAttaSupportSpec>
+                    {
+                        AttaAutoSupportParser.ParseAtta(attaRepo, new ScannedAttaSupportItem { Stex = "RF7F-4\"-53-00", PipeName = "/4\"-P-101", NominalBoreMm = 100, PositionMm = new Vector3D(5000, 1000, 3000), PipeDir = new Vector3D(1, 0, 0) }, 500, 1),
+                        AttaAutoSupportParser.ParseAtta(attaRepo, new ScannedAttaSupportItem { Stex = "RF7F-4\"-53-00", PipeName = "/4\"-P-102", NominalBoreMm = 100, PositionMm = new Vector3D(5050, 1350, 3000), PipeDir = new Vector3D(1, 0, 0) }, 500, 2),
+                        AttaAutoSupportParser.ParseAtta(attaRepo, new ScannedAttaSupportItem { Stex = "RF7F-4\"-53-00", PipeName = "/4\"-P-103", NominalBoreMm = 100, PositionMm = new Vector3D(4980, 1700, 3000), PipeDir = new Vector3D(1, 0, 0) }, 500, 3),
+                        AttaAutoSupportParser.ParseAtta(attaRepo, new ScannedAttaSupportItem { Stex = "GS6A-4\"-53-01", PipeName = "/4\"-P-101", NominalBoreMm = 100, PositionMm = new Vector3D(5000, 1000, 3000), PipeDir = new Vector3D(1, 0, 0) }, 500, 4)
+                    };
+
+                    var structSurfs = new List<ScannedStructureSurface>
+                    {
+                        // Concrete floor at EL=0.00m
+                        new ScannedStructureSurface { Name = "/FLOOR-00", ElementType = "FLOOR", MinXMm = 0, MaxXMm = 20000, MinYMm = 0, MaxYMm = 20000, MinZMm = -300, MaxZMm = 0 },
+                        // Closer steel rack beam directly below at TOS EL=1800mm (H should snap to 2942.85 - 1800 = 1143mm!)
+                        new ScannedStructureSurface { Name = "/BEAM-RACK-B1", ElementType = "SCTN", MinXMm = 4800, MaxXMm = 5200, MinYMm = 500, MaxYMm = 2500, MinZMm = 1550, MaxZMm = 1800 }
+                    };
+
+                    var smartOpts = new SmartAttaOptimizationOptions
+                    {
+                        GroupAdjacentParallelPipes = true,
+                        AutoUpgradeWideTPostToPortal = false,
+                        AutoCalculateHeightToStructure = true
+                    };
+                    var optList = SmartAttaSupportOptimizer.Optimize(attaRepo, rawMulti, structSurfs, smartOpts, out SmartOptimizationSummary smartSum);
+                    var grpSpec = optList.FirstOrDefault(x => x.GroupedPipeCount == 3);
+                    var guideSpec = optList.FirstOrDefault(x => x.StandardCode == "GS6");
+
+                    Assert(optList.Count == 2 && smartSum.MultiPipeGroupsCreated == 1 && smartSum.IndividualFramesConsolidated == 3,
+                        $"SmartAttaSupportOptimizer consolidates 3 parallel 4\" RF7F frames into 1 shared support while preserving separate GS6A guide (out={optList.Count})");
+                    Assert(grpSpec != null && grpSpec.NpsSize == "12\"" && grpSpec.SpanAMm >= 1200.0 && Math.Abs(grpSpec.SourceAtta.PositionMm.Y - 1350.0) < 1.0,
+                        $"Combined 3x4\" support gets equivalent size 12\", exact centered Y=1350mm, and crossbeam SpanA={grpSpec?.SpanAMm:0}mm");
+                    double combinedBop = grpSpec != null ? (grpSpec.SourceAtta.PositionMm.Z - grpSpec.PipeOdMm * 0.5) : 0.0;
+                    Assert(grpSpec != null && Math.Abs(combinedBop - expectedBop) < 0.5,
+                        $"Combined equivalent-size support preserves exact common pipe BOP ({combinedBop:0.1}mm vs {expectedBop:0.1}mm, 0mm gap!)");
+                    Assert(grpSpec != null && Math.Abs(grpSpec.HeightHMm - Math.Round(expectedBop - 1800.0)) <= 1.0 && grpSpec.StructureHitNote.Contains("BEAM-RACK-B1"),
+                        $"Auto-Height H snaps accurately to nearest steel beam /BEAM-RACK-B1 below (H={grpSpec?.HeightHMm:0}mm, ignoring lower floor at EL=0)");
+                    Assert(guideSpec != null && guideSpec.GroupedPipeCount == 1,
+                        "Pipe-local GS6A guide remains individual on its host pipe");
+                }
             }
         }
 

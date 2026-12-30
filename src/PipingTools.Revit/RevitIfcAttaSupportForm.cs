@@ -27,9 +27,15 @@ namespace PipingIso.Revit
         private readonly StandardSupportRepository _repo = new StandardSupportRepository();
         private readonly List<string> _allStdCodes = new List<string>();
         private List<ParsedAttaSupportSpec> _specs = new List<ParsedAttaSupportSpec>();
+        private RevitIfcAttaScanResult _lastRawScan = new RevitIfcAttaScanResult();
 
         private ComboBox _cmbSourceLink;
         private NumericUpDown _numDefaultH;
+        private CheckBox _chkGroupParallel;
+        private CheckBox _chkAutoPortal;
+        private CheckBox _chkAutoHeight;
+        private CheckBox _chkFallbackFloor;
+        private NumericUpDown _numFallbackFloorM;
         private Label _lblStats;
         private DataGridView _grid;
 
@@ -98,7 +104,7 @@ namespace PipingIso.Revit
             var topCard = new System.Windows.Forms.Panel
             {
                 Dock = DockStyle.Top,
-                Height = 82,
+                Height = 114,
                 BackColor = System.Drawing.Color.White,
                 Padding = new Padding(14, 10, 14, 8)
             };
@@ -169,10 +175,71 @@ namespace PipingIso.Revit
             VfrBrandingBar.StyleModernButton(btnScan, VfrBrandingBar.AccentBlue, System.Drawing.Color.White, true);
             btnScan.Click += (s, e) => RunScan();
 
+            _chkGroupParallel = new CheckBox
+            {
+                Text = "تجمیع هوشمند لوله‌های مجاور (سایز معادل)",
+                Checked = true,
+                AutoSize = true,
+                Location = new System.Drawing.Point(14, 48),
+                Font = new Font("Segoe UI", 8.4F, FontStyle.Bold),
+                ForeColor = System.Drawing.Color.FromArgb(3, 105, 161)
+            };
+            _chkGroupParallel.CheckedChanged += (s, e) => ReapplySmartOptimization();
+
+            _chkAutoPortal = new CheckBox
+            {
+                Text = "ارتقا به فریم دوپایه (دهانه > 1.4m)",
+                Checked = true,
+                AutoSize = true,
+                Location = new System.Drawing.Point(272, 48),
+                Font = new Font("Segoe UI", 8.2F),
+                ForeColor = VfrBrandingBar.SlateMid
+            };
+            _chkAutoPortal.CheckedChanged += (s, e) => ReapplySmartOptimization();
+
+            _chkAutoHeight = new CheckBox
+            {
+                Text = "محاسبه هوشمند طول پایه تا نزدیک‌ترین سازه/کف",
+                Checked = true,
+                AutoSize = true,
+                Location = new System.Drawing.Point(482, 48),
+                Font = new Font("Segoe UI", 8.4F, FontStyle.Bold),
+                ForeColor = System.Drawing.Color.FromArgb(21, 128, 61)
+            };
+            _chkAutoHeight.CheckedChanged += (s, e) => ReapplySmartOptimization();
+
+            _chkFallbackFloor = new CheckBox
+            {
+                Text = "کف جایگزین (m):",
+                Checked = false,
+                AutoSize = true,
+                Location = new System.Drawing.Point(772, 48),
+                Font = new Font("Segoe UI", 8.2F),
+                ForeColor = VfrBrandingBar.SlateMid
+            };
+            _chkFallbackFloor.CheckedChanged += (s, e) =>
+            {
+                _numFallbackFloorM.Enabled = _chkFallbackFloor.Checked;
+                ReapplySmartOptimization();
+            };
+
+            _numFallbackFloorM = new NumericUpDown
+            {
+                Location = new System.Drawing.Point(892, 45),
+                Width = 90,
+                Minimum = -5000M,
+                Maximum = 10000M,
+                DecimalPlaces = 2,
+                Increment = 0.5M,
+                Value = 0.00M,
+                Enabled = false
+            };
+            _numFallbackFloorM.ValueChanged += (s, e) => ReapplySmartOptimization();
+
             _lblStats = new Label
             {
                 AutoSize = true,
-                Location = new System.Drawing.Point(14, 51),
+                Location = new System.Drawing.Point(14, 82),
                 Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
                 ForeColor = System.Drawing.Color.FromArgb(30, 64, 175),
                 Text = "لینک IFC مورد نظر را انتخاب و «اسکن تگ‌های ATTA از IFC» را کلیک کنید (تمام تگ‌های صادرشده از PDMS شناسایی می‌شوند)."
@@ -180,7 +247,9 @@ namespace PipingIso.Revit
 
             topCard.Controls.AddRange(new System.Windows.Forms.Control[]
             {
-                lblSrc, _cmbSourceLink, lblDefH, _numDefaultH, btnScan, _lblStats
+                lblSrc, _cmbSourceLink, lblDefH, _numDefaultH, btnScan,
+                _chkGroupParallel, _chkAutoPortal, _chkAutoHeight, _chkFallbackFloor, _numFallbackFloorM,
+                _lblStats
             });
 
             // ================= DATA GRID =================
@@ -231,12 +300,13 @@ namespace PipingIso.Revit
             colSub.Items.AddRange("A", "B", "C", "D", "E", "F", "G", "P", "R", "S", "T");
             _grid.Columns.Add(colSub);
 
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColNps", HeaderText = "سایز", FillWeight = 50 });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColH", HeaderText = "ارتفاع H (mm)", FillWeight = 66 });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColRot", HeaderText = "چرخش °", FillWeight = 50 });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColLine", HeaderText = "شماره خط (Line)", FillWeight = 115, ReadOnly = true });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColPos", HeaderText = "مختصات Revit (m)", FillWeight = 120, ReadOnly = true });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColStatus", HeaderText = "وضعیت تشخیص", FillWeight = 155, ReadOnly = true });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColNps", HeaderText = "سایز معادل", FillWeight = 52 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColH", HeaderText = "ارتفاع H (mm)", FillWeight = 62 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColSpanA", HeaderText = "دهانه A", FillWeight = 54 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColRot", HeaderText = "چرخش °", FillWeight = 46 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColLine", HeaderText = "شماره خط (Line)", FillWeight = 110, ReadOnly = true });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColPos", HeaderText = "مختصات Revit (m)", FillWeight = 112, ReadOnly = true });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColStatus", HeaderText = "وضعیت هوشمند (سایز معادل / سازه)", FillWeight = 165, ReadOnly = true });
             _grid.DataError += (s, e) => { e.ThrowException = false; };
 
             gridPanel.Controls.Add(_grid);
@@ -305,28 +375,27 @@ namespace PipingIso.Revit
             Shown += (s, e) => RunScan();
         }
 
+        private SmartAttaOptimizationOptions BuildSmartOptions()
+        {
+            return new SmartAttaOptimizationOptions
+            {
+                GroupAdjacentParallelPipes = _chkGroupParallel != null && _chkGroupParallel.Checked,
+                AutoUpgradeWideTPostToPortal = _chkAutoPortal != null && _chkAutoPortal.Checked,
+                AutoCalculateHeightToStructure = _chkAutoHeight != null && _chkAutoHeight.Checked,
+                UseFallbackFloorElevation = _chkFallbackFloor != null && _chkFallbackFloor.Checked,
+                FallbackFloorElevationMm = _numFallbackFloorM != null ? ((double)_numFallbackFloorM.Value * 1000.0) : 0.0
+            };
+        }
+
         private void RunScan()
         {
             Cursor = Cursors.WaitCursor;
             try
             {
-                var res = RevitIfcAttaSupportEngine.ScanSelectedSourceForIfcAttas(
-                    _doc, SelectedLinkInstanceId, (double)_numDefaultH.Value);
-                _specs = res.Specs;
-                BindGrid();
-
-                if (res.TotalAttasFound == 0)
-                {
-                    _lblStats.ForeColor = System.Drawing.Color.FromArgb(180, 83, 9);
-                    _lblStats.Text = "هیچ تگ ATTA در منبع انتخابی یافت نشد — مطمئن شوید هنگام خروجی IFC در PDMS گزینه «شامل تگ‌های ATTA ساپورت» فعال بوده باشد.";
-                }
-                else
-                {
-                    _lblStats.ForeColor = System.Drawing.Color.FromArgb(21, 128, 61);
-                    _lblStats.Text = string.Format(CultureInfo.InvariantCulture,
-                        "منبع: {0} | مجموع ATTA یافت‌شده: {1} | تیپ استاندارد شناسایی‌شده: {2} | قبلاً ساخته‌شده: {3}",
-                        res.SourceLabel, res.TotalAttasFound, res.RecognizedCount, res.AlreadyBuiltCount);
-                }
+                // Scan raw ATTAs + Revit Structural Framing/Floors once, then apply smart optimizer live
+                _lastRawScan = RevitIfcAttaSupportEngine.ScanSelectedSourceForIfcAttas(
+                    _doc, SelectedLinkInstanceId, (double)_numDefaultH.Value, null);
+                ReapplySmartOptimization();
             }
             catch (Exception ex)
             {
@@ -336,6 +405,35 @@ namespace PipingIso.Revit
             finally
             {
                 Cursor = Cursors.Default;
+            }
+        }
+
+        private void ReapplySmartOptimization()
+        {
+            if (_grid == null || _lastRawScan == null) return;
+
+            double defH = _numDefaultH != null ? (double)_numDefaultH.Value : 500.0;
+            var freshParsed = new List<ParsedAttaSupportSpec>();
+            for (int i = 0; i < _lastRawScan.RawAttas.Count; i++)
+                freshParsed.Add(AttaAutoSupportParser.ParseAtta(_repo, _lastRawScan.RawAttas[i], defH, i + 1));
+
+            SmartOptimizationSummary sum;
+            _specs = SmartAttaSupportOptimizer.Optimize(_repo, freshParsed, _lastRawScan.StructureSurfaces, BuildSmartOptions(), out sum);
+            BindGrid();
+
+            if (_lastRawScan.TotalAttasFound == 0)
+            {
+                _lblStats.ForeColor = System.Drawing.Color.FromArgb(180, 83, 9);
+                _lblStats.Text = "هیچ تگ ATTA در منبع انتخابی یافت نشد — مطمئن شوید هنگام خروجی IFC در PDMS گزینه «شامل تگ‌های ATTA ساپورت» فعال بوده باشد.";
+            }
+            else
+            {
+                _lblStats.ForeColor = System.Drawing.Color.FromArgb(21, 128, 61);
+                _lblStats.Text = string.Format(CultureInfo.InvariantCulture,
+                    "منبع: {0} | ATTA: {1} → ساپورت نهایی: {2} (تجمیع {3} گروه) | سازه/کف شناسایی‌شده: {4} | طول پایه خودکار: {5}",
+                    _lastRawScan.SourceLabel, _lastRawScan.TotalAttasFound, _specs.Count,
+                    sum.MultiPipeGroupsCreated, _lastRawScan.StructureSurfaces.Count,
+                    sum.AutoHeightMatchedToStructureCount + sum.AutoHeightFallbackFloorCount);
             }
         }
 
@@ -353,6 +451,7 @@ namespace PipingIso.Revit
                 string posTxt = string.Format(CultureInfo.InvariantCulture,
                     "X={0:0.00}, Y={1:0.00}, Z={2:0.00}",
                     src.PositionMm.X / 1000.0, src.PositionMm.Y / 1000.0, src.PositionMm.Z / 1000.0);
+                string spanTxt = sp.SpanAMm > 0 ? sp.SpanAMm.ToString("0", CultureInfo.InvariantCulture) : "Auto";
 
                 int r = _grid.Rows.Add(
                     sp.Selected,
@@ -361,6 +460,7 @@ namespace PipingIso.Revit
                     subVal,
                     sp.NpsSize,
                     sp.HeightHMm.ToString("0", CultureInfo.InvariantCulture),
+                    spanTxt,
                     sp.RotationDeg.ToString("0", CultureInfo.InvariantCulture),
                     src.PipeName,
                     posTxt,
@@ -368,6 +468,8 @@ namespace PipingIso.Revit
 
                 if (src.AlreadyHasSupport)
                     _grid.Rows[r].DefaultCellStyle.BackColor = System.Drawing.Color.FromArgb(241, 245, 249);
+                else if (sp.GroupedPipeCount >= 2)
+                    _grid.Rows[r].DefaultCellStyle.BackColor = System.Drawing.Color.FromArgb(224, 242, 254);
                 else if (sp.IsRecognized)
                     _grid.Rows[r].DefaultCellStyle.BackColor = System.Drawing.Color.FromArgb(240, 253, 244);
                 else
@@ -404,7 +506,9 @@ namespace PipingIso.Revit
                 sp.NpsSize = (row.Cells[4].Value ?? sp.NpsSize).ToString().Trim();
                 if (double.TryParse((row.Cells[5].Value ?? "500").ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double h) && h >= 50.0)
                     sp.HeightHMm = h;
-                if (double.TryParse((row.Cells[6].Value ?? "0").ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double rot))
+                if (double.TryParse((row.Cells[6].Value ?? "0").ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double spA) && spA >= 150.0)
+                    sp.SpanAMm = spA;
+                if (double.TryParse((row.Cells[7].Value ?? "0").ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double rot))
                     sp.RotationDeg = rot;
 
                 var sz = PipeSizeTable.FromNps(sp.NpsSize);

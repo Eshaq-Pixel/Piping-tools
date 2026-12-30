@@ -79,6 +79,7 @@
     <Compile Include="..\PipingTools.Supports\Core\Engine\PdmsRvmIfcEngine.cs" />
     <Compile Include="..\PipingTools.Supports\Core\Engine\DraftAutoTagEngine.cs" />
     <Compile Include="..\PipingTools.Supports\Core\Engine\AttaAutoSupportParser.cs" />
+    <Compile Include="..\PipingTools.Supports\Core\Engine\SmartAttaSupportOptimizer.cs" />
     <Compile Include="..\PipingTools.Supports\UI\IHostBridge.cs" />
     <Compile Include="..\PipingTools.Supports\UI\SupportSchematicControl.cs" />
     <Compile Include="..\PipingTools.Supports\UI\ConfigEditorForm.cs" />

@@ -14,7 +14,10 @@ namespace PipingIso.Revit
 {
     public sealed class RevitIfcAttaScanResult
     {
+        public List<ScannedAttaSupportItem> RawAttas { get; } = new List<ScannedAttaSupportItem>();
+        public List<ScannedStructureSurface> StructureSurfaces { get; } = new List<ScannedStructureSurface>();
         public List<ParsedAttaSupportSpec> Specs { get; } = new List<ParsedAttaSupportSpec>();
+        public SmartOptimizationSummary SmartSummary { get; set; } = new SmartOptimizationSummary();
         public int TotalAttasFound { get; set; }
         public int RecognizedCount { get; set; }
         public int AlreadyBuiltCount { get; set; }
@@ -34,13 +37,21 @@ namespace PipingIso.Revit
         public static RevitIfcAttaScanResult ScanSelectedSourceForIfcAttas(
             Document hostDoc,
             long selectedLinkInstanceId,
-            double defaultHeightHMm)
+            double defaultHeightHMm,
+            SmartAttaOptimizationOptions smartOpts = null)
         {
             var outRes = new RevitIfcAttaScanResult();
             if (hostDoc == null) return outRes;
 
             var repo = new StandardSupportRepository();
             var existingSupports = CollectExistingSupports(hostDoc);
+
+            // Scan structural beams, columns, floors, foundations & slabs across host + all loaded links for Auto-Height H!
+            if (smartOpts == null || smartOpts.AutoCalculateHeightToStructure)
+            {
+                foreach (var sf in ScanRevitStructureSurfaces(hostDoc))
+                    outRes.StructureSurfaces.Add(sf);
+            }
 
             // Resolve which document(s) + transforms to scan
             var targets = new List<Tuple<Document, Transform, string>>();
@@ -212,6 +223,7 @@ namespace PipingIso.Revit
                             outRes.AlreadyBuiltCount++;
                         }
 
+                        outRes.RawAttas.Add(atta);
                         outRes.Specs.Add(spec);
                         outRes.TotalAttasFound++;
                         if (spec.IsRecognized) outRes.RecognizedCount++;
@@ -224,7 +236,107 @@ namespace PipingIso.Revit
                 }
             }
 
+            if (smartOpts != null && outRes.Specs.Count > 0)
+            {
+                SmartOptimizationSummary sum;
+                var optimized = SmartAttaSupportOptimizer.Optimize(repo, outRes.Specs, outRes.StructureSurfaces, smartOpts, out sum);
+                outRes.Specs.Clear();
+                outRes.Specs.AddRange(optimized);
+                outRes.SmartSummary = sum;
+                outRes.RecognizedCount = optimized.Count(x => x.IsRecognized);
+            }
+
             return outRes;
+        }
+
+        /// <summary>
+        /// Scans Structural Framing (beams), Structural Columns, Floors, Structural Foundations, and Roofs
+        /// across BOTH the Active Revit Model AND all loaded RVT/IFC Links (transformed into Host world mm)
+        /// so pipe support legs automatically calculate exact length H down to the nearest beam or floor!
+        /// </summary>
+        public static List<ScannedStructureSurface> ScanRevitStructureSurfaces(Document hostDoc)
+        {
+            var list = new List<ScannedStructureSurface>();
+            if (hostDoc == null) return list;
+
+            var docs = new List<Tuple<Document, Transform>> { Tuple.Create(hostDoc, Transform.Identity) };
+            foreach (RevitLinkInstance li in new FilteredElementCollector(hostDoc)
+                .OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>())
+            {
+                try
+                {
+                    Document ldoc = li.GetLinkDocument();
+                    if (ldoc != null)
+                        docs.Add(Tuple.Create(ldoc, li.GetTotalTransform()));
+                }
+                catch { }
+            }
+
+            var structCats = new List<BuiltInCategory>
+            {
+                BuiltInCategory.OST_StructuralFraming,
+                BuiltInCategory.OST_StructuralColumns,
+                BuiltInCategory.OST_Floors,
+                BuiltInCategory.OST_StructuralFoundation,
+                BuiltInCategory.OST_Roofs
+            };
+            var filter = new ElementMulticategoryFilter(structCats);
+
+            foreach (var pair in docs)
+            {
+                Document d = pair.Item1;
+                Transform xf = pair.Item2 ?? Transform.Identity;
+                try
+                {
+                    foreach (Element el in new FilteredElementCollector(d)
+                        .WhereElementIsNotElementType()
+                        .WherePasses(filter))
+                    {
+                        try
+                        {
+                            BoundingBoxXYZ bb = el.get_BoundingBox(null);
+                            if (bb == null) continue;
+
+                            // Transform all 8 corners of bounding box accurately even if link is rotated
+                            double minX = double.MaxValue, maxX = double.MinValue;
+                            double minY = double.MaxValue, maxY = double.MinValue;
+                            double minZ = double.MaxValue, maxZ = double.MinValue;
+                            for (int ix = 0; ix < 2; ix++)
+                            for (int iy = 0; iy < 2; iy++)
+                            for (int iz = 0; iz < 2; iz++)
+                            {
+                                XYZ c = new XYZ(
+                                    ix == 0 ? bb.Min.X : bb.Max.X,
+                                    iy == 0 ? bb.Min.Y : bb.Max.Y,
+                                    iz == 0 ? bb.Min.Z : bb.Max.Z);
+                                XYZ w = xf.OfPoint(c);
+                                double wx = w.X * MmPerFt, wy = w.Y * MmPerFt, wz = w.Z * MmPerFt;
+                                if (wx < minX) minX = wx; if (wx > maxX) maxX = wx;
+                                if (wy < minY) minY = wy; if (wy > maxY) maxY = wy;
+                                if (wz < minZ) minZ = wz; if (wz > maxZ) maxZ = wz;
+                            }
+
+                            if (maxX - minX < 10.0 && maxY - minY < 10.0) continue;
+
+                            list.Add(new ScannedStructureSurface
+                            {
+                                Name = !string.IsNullOrEmpty(el.Name) ? el.Name : (el.Category != null ? el.Category.Name : "Structure"),
+                                ElementType = el.Category != null ? el.Category.Name : "Structure",
+                                MinXMm = minX,
+                                MaxXMm = maxX,
+                                MinYMm = minY,
+                                MaxYMm = maxY,
+                                MinZMm = minZ,
+                                MaxZMm = maxZ
+                            });
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+
+            return list;
         }
 
         /// <summary>

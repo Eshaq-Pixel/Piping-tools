@@ -61,8 +61,12 @@ namespace VfrPipeSupport.Core.Engine
         public string NpsSize { get; set; }
         public double PipeOdMm { get; set; }
         public double HeightHMm { get; set; }
+        public double SpanAMm { get; set; }
         public double RotationDeg { get; set; }
         public bool IsRecognized { get; set; }
+        public int GroupedPipeCount { get; set; }
+        public string EquivalentSizeNote { get; set; }
+        public string StructureHitNote { get; set; }
         public string ParseNote { get; set; }
 
         public ParsedAttaSupportSpec()
@@ -78,7 +82,11 @@ namespace VfrPipeSupport.Core.Engine
             NpsSize = "4\"";
             PipeOdMm = 114.3;
             HeightHMm = 500.0;
+            SpanAMm = 0.0;
             RotationDeg = 0.0;
+            GroupedPipeCount = 1;
+            EquivalentSizeNote = "";
+            StructureHitNote = "";
             ParseNote = "";
         }
     }
@@ -317,6 +325,7 @@ namespace VfrPipeSupport.Core.Engine
                 MaterialCode = pipeCtx.MaterialCode,
                 ShoeHeightCode = string.IsNullOrEmpty(spec.ShoeHeightCode) ? "a" : spec.ShoeHeightCode,
                 HeightH = spec.HeightHMm > 50.0 ? spec.HeightHMm : 500.0,
+                SpanA = spec.SpanAMm > 100.0 ? spec.SpanAMm : 0.0,
                 RotationDeg = spec.RotationDeg,
                 AreaNo = string.IsNullOrEmpty(spec.AreaNo) ? "100" : spec.AreaNo,
                 SerialNo = string.IsNullOrEmpty(spec.SerialNo) ? "001" : spec.SerialNo,

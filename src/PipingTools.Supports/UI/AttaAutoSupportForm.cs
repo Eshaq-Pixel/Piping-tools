@@ -23,10 +23,18 @@ namespace VfrPipeSupport.UI
         private readonly SupportGeometryBuilder _builder;
         private readonly SupportConfig _config;
         private readonly List<ParsedAttaSupportSpec> _rows = new List<ParsedAttaSupportSpec>();
+        private List<ScannedAttaSupportItem> _cachedRawAttas = new List<ScannedAttaSupportItem>();
+        private List<ScannedStructureSurface> _cachedStructures = new List<ScannedStructureSurface>();
+        private string _lastScanMsg = "";
 
         private ComboBox _cmbScope;
         private ComboBox _cmbTargetZone;
         private NumericUpDown _numDefaultH;
+        private CheckBox _chkGroupParallel;
+        private CheckBox _chkAutoPortal;
+        private CheckBox _chkAutoHeight;
+        private CheckBox _chkFallbackFloor;
+        private NumericUpDown _numFallbackFloorM;
         private DataGridView _grid;
         private Label _lblStatus;
         private Label _lblBadge;
@@ -100,11 +108,11 @@ namespace VfrPipeSupport.UI
             };
             header.Controls.Add(_lblBadge);
 
-            // ================= TOP SCOPE & TARGET ZONE BAR =================
+            // ================= TOP SCOPE, TARGET ZONE & SMART OPTIMIZATION BAR =================
             var topBar = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 82,
+                Height = 122,
                 BackColor = Color.White,
                 Padding = new Padding(14, 8, 14, 8)
             };
@@ -158,10 +166,73 @@ namespace VfrPipeSupport.UI
             VfrBrandingBar.StyleSecondaryButton(btnSelNone);
             btnSelNone.Click += (s, e) => SetSelectionMode(false, false);
 
+            // Row 3: Smart Engineering Optimization Controls (Multi-Pipe Equivalent Size + Auto-Height to Structure)
+            _chkGroupParallel = new CheckBox
+            {
+                Text = "تجمیع هوشمند لوله‌های مجاور (سایز معادل)",
+                Checked = true,
+                AutoSize = true,
+                Location = new Point(14, 86),
+                Font = new Font("Segoe UI", 8.4F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(3, 105, 161)
+            };
+            _chkGroupParallel.CheckedChanged += (s, e) => ApplySmartOptimizationAndBind();
+
+            _chkAutoPortal = new CheckBox
+            {
+                Text = "ارتقا به فریم دوپایه (دهانه > 1.4m)",
+                Checked = true,
+                AutoSize = true,
+                Location = new Point(268, 86),
+                Font = new Font("Segoe UI", 8.2F),
+                ForeColor = VfrBrandingBar.SlateMid
+            };
+            _chkAutoPortal.CheckedChanged += (s, e) => ApplySmartOptimizationAndBind();
+
+            _chkAutoHeight = new CheckBox
+            {
+                Text = "محاسبه هوشمند طول پایه تا نزدیک‌ترین سازه/کف",
+                Checked = true,
+                AutoSize = true,
+                Location = new Point(474, 86),
+                Font = new Font("Segoe UI", 8.4F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(21, 128, 61)
+            };
+            _chkAutoHeight.CheckedChanged += (s, e) => ApplySmartOptimizationAndBind();
+
+            _chkFallbackFloor = new CheckBox
+            {
+                Text = "کف جایگزین (m):",
+                Checked = false,
+                AutoSize = true,
+                Location = new Point(762, 86),
+                Font = new Font("Segoe UI", 8.2F),
+                ForeColor = VfrBrandingBar.SlateMid
+            };
+            _chkFallbackFloor.CheckedChanged += (s, e) =>
+            {
+                _numFallbackFloorM.Enabled = _chkFallbackFloor.Checked;
+                ApplySmartOptimizationAndBind();
+            };
+
+            _numFallbackFloorM = new NumericUpDown
+            {
+                Location = new Point(880, 83),
+                Width = 92,
+                Minimum = -5000M,
+                Maximum = 10000M,
+                DecimalPlaces = 2,
+                Increment = 0.5M,
+                Value = 0.00M,
+                Enabled = false
+            };
+            _numFallbackFloorM.ValueChanged += (s, e) => ApplySmartOptimizationAndBind();
+
             topBar.Controls.AddRange(new Control[]
             {
                 lblScope, _cmbScope, btnScan, lblH, _numDefaultH,
-                lblZone, _cmbTargetZone, btnSelRecognized, btnSelAll, btnSelNone
+                lblZone, _cmbTargetZone, btnSelRecognized, btnSelAll, btnSelNone,
+                _chkGroupParallel, _chkAutoPortal, _chkAutoHeight, _chkFallbackFloor, _numFallbackFloorM
             });
 
             // ================= DATA GRID =================
@@ -188,15 +259,16 @@ namespace VfrPipeSupport.UI
             };
 
             _grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "ColSel", HeaderText = "ساخت", FillWeight = 5 });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColTag", HeaderText = "تگ ATTA (STEX)", FillWeight = 16 });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColStd", HeaderText = "تیپ", FillWeight = 8 });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColSub", HeaderText = "زیرتیپ", FillWeight = 6 });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColNps", HeaderText = "سایز", FillWeight = 6, ReadOnly = true });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColH", HeaderText = "ارتفاع H", FillWeight = 8 });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColRot", HeaderText = "چرخش °", FillWeight = 7 });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColLine", HeaderText = "شماره خط (PIPE)", FillWeight = 15, ReadOnly = true });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColPos", HeaderText = "مختصات E, N, U (m)", FillWeight = 16, ReadOnly = true });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColNote", HeaderText = "وضعیت تشخیص", FillWeight = 13, ReadOnly = true });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColTag", HeaderText = "تگ ATTA / گروه", FillWeight = 15 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColStd", HeaderText = "تیپ", FillWeight = 7 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColSub", HeaderText = "زیرتیپ", FillWeight = 5 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColNps", HeaderText = "سایز معادل", FillWeight = 7, ReadOnly = true });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColH", HeaderText = "ارتفاع H", FillWeight = 7 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColSpanA", HeaderText = "دهانه A", FillWeight = 7 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColRot", HeaderText = "چرخش °", FillWeight = 6 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColLine", HeaderText = "شماره خط (PIPE)", FillWeight = 14, ReadOnly = true });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColPos", HeaderText = "مختصات E, N, U (m)", FillWeight = 13, ReadOnly = true });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColNote", HeaderText = "وضعیت هوشمند (سایز معادل / سازه)", FillWeight = 18, ReadOnly = true });
 
             _grid.CurrentCellDirtyStateChanged += (s, e) =>
             {
@@ -264,47 +336,94 @@ namespace VfrPipeSupport.UI
             try
             {
                 string msg;
-                var rawAttas = _nwdHost.ScanPipeAttasForAutoSupport(GetSelectedScopeExpression(), _cmbTargetZone.Text, out msg);
-                _rows.Clear();
-                _grid.Rows.Clear();
+                _cachedRawAttas = _nwdHost.ScanPipeAttasForAutoSupport(GetSelectedScopeExpression(), _cmbTargetZone.Text, out msg);
+                _lastScanMsg = msg;
 
-                double defH = (double)_numDefaultH.Value;
-                int serial = 1;
-                int recognized = 0;
-                foreach (var a in rawAttas)
-                {
-                    var parsed = AttaAutoSupportParser.ParseAtta(_repo, a, defH, serial++);
-                    if (parsed.IsRecognized) recognized++;
-                    _rows.Add(parsed);
+                string structMsg = "";
+                if (_chkAutoHeight != null && _chkAutoHeight.Checked)
+                    _cachedStructures = _nwdHost.ScanStructureSurfacesForAutoHeight(out structMsg);
+                else
+                    _cachedStructures = new List<ScannedStructureSurface>();
 
-                    string posStr = string.Format(CultureInfo.InvariantCulture,
-                        "E={0:0.00}, N={1:0.00}, U={2:0.00}",
-                        a.PositionMm.X / 1000.0, a.PositionMm.Y / 1000.0, a.PositionMm.Z / 1000.0);
-                    int idx = _grid.Rows.Add(
-                        parsed.Selected,
-                        parsed.SupportTag,
-                        parsed.StandardCode,
-                        parsed.SubType,
-                        parsed.NpsSize,
-                        parsed.HeightHMm.ToString("0", CultureInfo.InvariantCulture),
-                        parsed.RotationDeg.ToString("0", CultureInfo.InvariantCulture),
-                        a.PipeName,
-                        posStr,
-                        parsed.ParseNote);
-                    _grid.Rows[idx].Tag = parsed;
-                    if (!parsed.IsRecognized)
-                        _grid.Rows[idx].DefaultCellStyle.BackColor = Color.FromArgb(254, 243, 199);
-                    else if (a.AlreadyHasSupport)
-                        _grid.Rows[idx].DefaultCellStyle.BackColor = Color.FromArgb(241, 245, 249);
-                }
+                if (!string.IsNullOrEmpty(structMsg))
+                    _lastScanMsg = msg + " | " + structMsg;
 
-                _lblBadge.Text = string.Format("{0} / {1} Ready", recognized, _rows.Count);
-                _lblStatus.Text = string.Format("{0} ({1} تیپ استاندارد به‌طور خودکار شناسایی شد)", msg, recognized);
+                ApplySmartOptimizationAndBind();
             }
             finally
             {
                 Cursor = Cursors.Default;
             }
+        }
+
+        private void ApplySmartOptimizationAndBind()
+        {
+            if (_grid == null) return;
+            _rows.Clear();
+            _grid.Rows.Clear();
+
+            double defH = _numDefaultH != null ? (double)_numDefaultH.Value : 500.0;
+            var rawParsed = new List<ParsedAttaSupportSpec>();
+            int serial = 1;
+            for (int i = 0; i < _cachedRawAttas.Count; i++)
+                rawParsed.Add(AttaAutoSupportParser.ParseAtta(_repo, _cachedRawAttas[i], defH, serial++));
+
+            var smartOpts = new SmartAttaOptimizationOptions
+            {
+                GroupAdjacentParallelPipes = _chkGroupParallel != null && _chkGroupParallel.Checked,
+                AutoUpgradeWideTPostToPortal = _chkAutoPortal != null && _chkAutoPortal.Checked,
+                AutoCalculateHeightToStructure = _chkAutoHeight != null && _chkAutoHeight.Checked,
+                UseFallbackFloorElevation = _chkFallbackFloor != null && _chkFallbackFloor.Checked,
+                FallbackFloorElevationMm = _numFallbackFloorM != null ? ((double)_numFallbackFloorM.Value * 1000.0) : 0.0
+            };
+
+            SmartOptimizationSummary smartSum;
+            var optimized = SmartAttaSupportOptimizer.Optimize(_repo, rawParsed, _cachedStructures, smartOpts, out smartSum);
+
+            int recognized = 0;
+            for (int i = 0; i < optimized.Count; i++)
+            {
+                var parsed = optimized[i];
+                var a = parsed.SourceAtta ?? new ScannedAttaSupportItem();
+                if (parsed.IsRecognized) recognized++;
+                _rows.Add(parsed);
+
+                string posStr = string.Format(CultureInfo.InvariantCulture,
+                    "E={0:0.00}, N={1:0.00}, U={2:0.00}",
+                    a.PositionMm.X / 1000.0, a.PositionMm.Y / 1000.0, a.PositionMm.Z / 1000.0);
+                string spanTxt = parsed.SpanAMm > 0 ? parsed.SpanAMm.ToString("0", CultureInfo.InvariantCulture) : "Auto";
+
+                int idx = _grid.Rows.Add(
+                    parsed.Selected,
+                    parsed.SupportTag,
+                    parsed.StandardCode,
+                    parsed.SubType,
+                    parsed.NpsSize,
+                    parsed.HeightHMm.ToString("0", CultureInfo.InvariantCulture),
+                    spanTxt,
+                    parsed.RotationDeg.ToString("0", CultureInfo.InvariantCulture),
+                    a.PipeName,
+                    posStr,
+                    parsed.ParseNote);
+                _grid.Rows[idx].Tag = parsed;
+
+                if (!parsed.IsRecognized)
+                    _grid.Rows[idx].DefaultCellStyle.BackColor = Color.FromArgb(254, 243, 199);
+                else if (a.AlreadyHasSupport)
+                    _grid.Rows[idx].DefaultCellStyle.BackColor = Color.FromArgb(241, 245, 249);
+                else if (parsed.GroupedPipeCount >= 2)
+                    _grid.Rows[idx].DefaultCellStyle.BackColor = Color.FromArgb(224, 242, 254);
+                else if (!string.IsNullOrEmpty(parsed.StructureHitNote))
+                    _grid.Rows[idx].DefaultCellStyle.BackColor = Color.FromArgb(240, 253, 244);
+            }
+
+            _lblBadge.Text = string.Format("{0} / {1} Ready", recognized, _rows.Count);
+            _lblStatus.Text = string.Format(
+                "{0} | تجمیع‌شده: {1} گروه ({2} لوله) | طول پایه خودکار تا سازه/کف: {3}",
+                _lastScanMsg,
+                smartSum.MultiPipeGroupsCreated,
+                smartSum.IndividualFramesConsolidated,
+                smartSum.AutoHeightMatchedToStructureCount + smartSum.AutoHeightFallbackFloorCount);
         }
 
         private void SetSelectionMode(bool select, bool onlyRecognizedAndNew)
@@ -341,8 +460,14 @@ namespace VfrPipeSupport.UI
             }
             else if (e.ColumnIndex == 6)
             {
+                double spA;
+                if (double.TryParse((_grid.Rows[e.RowIndex].Cells[6].Value ?? "").ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out spA) && spA >= 150)
+                    p.SpanAMm = spA;
+            }
+            else if (e.ColumnIndex == 7)
+            {
                 double r;
-                if (double.TryParse((_grid.Rows[e.RowIndex].Cells[6].Value ?? "").ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out r))
+                if (double.TryParse((_grid.Rows[e.RowIndex].Cells[7].Value ?? "").ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out r))
                     p.RotationDeg = r;
             }
         }

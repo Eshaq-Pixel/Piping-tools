@@ -2315,6 +2315,163 @@ namespace VfrPipeSupport.Aveva
             return isInch ? (v * 25.4) : v;
         }
 
+        /// <summary>
+        /// Scans structural steel beams (SCTN / GENSEC), slabs/decks (PANE / FLOOR / SLAB), and structural boxes
+        /// across the PDMS/E3D MDB (excluding PURP='SUPP' pipe support structures) and extracts their exact world
+        /// bounding boxes (WVOLUME / POSS-POSE) for smart automatic support leg height (H) calculation.
+        /// </summary>
+        public List<ScannedStructureSurface> ScanStructureSurfacesForAutoHeight(out string statusMessage)
+        {
+            var surfaces = new List<ScannedStructureSurface>();
+            statusMessage = "";
+            try
+            {
+                string outPath = Path.Combine(Path.GetTempPath(), "vfr_ps_scan_struct.txt");
+                string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_scan_struct.mac");
+                if (File.Exists(outPath)) File.Delete(outPath);
+                string pmlOut = outPath.Replace("\\", "/");
+
+                var sb = new StringBuilder();
+                sb.AppendLine("ONERROR CONTINUE");
+                sb.AppendLine("!saved = !!CE");
+                sb.AppendLine("!out = object ARRAY()");
+                sb.AppendLine("!items = object ARRAY()");
+
+                // Collect structural steel beams, panels, slabs, floors, and civil boxes
+                string[] typesToCollect = new[] { "SCTN", "GENSEC", "PANE", "FLOOR", "SLAB", "BOX" };
+                for (int ti = 0; ti < typesToCollect.Length; ti++)
+                {
+                    string tp = typesToCollect[ti];
+                    sb.AppendFormat("VAR !c{0} COLLECT ALL {1}\r\n", ti, tp);
+                    sb.AppendLine("HANDLE ANY");
+                    sb.AppendFormat("  !c{0} = object ARRAY()\r\n", ti);
+                    sb.AppendLine("ENDHANDLE");
+                    sb.AppendFormat("DO !el VALUES !c{0}\r\n", ti);
+                    sb.AppendLine("  !d = !el.DBREF()");
+                    sb.AppendLine("  HANDLE ANY");
+                    sb.AppendLine("    SKIP");
+                    sb.AppendLine("  ENDHANDLE");
+
+                    // Skip pipe supports (PURP = SUPP or name contains PIPE-SUPPORT / VFR)
+                    sb.AppendLine("  !isSupp = FALSE");
+                    sb.AppendLine("  !cur = !d");
+                    sb.AppendLine("  DO !lvl FROM 1 TO 4");
+                    sb.AppendLine("    !prp = ''");
+                    sb.AppendLine("    !prp = !cur.PURP.STRING().UPCASE()");
+                    sb.AppendLine("    HANDLE ANY");
+                    sb.AppendLine("    ENDHANDLE");
+                    sb.AppendLine("    IF (!prp EQ 'SUPP') THEN");
+                    sb.AppendLine("      !isSupp = TRUE");
+                    sb.AppendLine("      BREAK");
+                    sb.AppendLine("    ENDIF");
+                    sb.AppendLine("    !cnm = ''");
+                    sb.AppendLine("    !cnm = !cur.NAME.UPCASE()");
+                    sb.AppendLine("    HANDLE ANY");
+                    sb.AppendLine("    ENDHANDLE");
+                    sb.AppendLine("    IF (!cnm.MATCH('PIPE-SUPPORT') GT 0 OR !cnm.MATCH('PIPE_SUPPORT') GT 0) THEN");
+                    sb.AppendLine("      !isSupp = TRUE");
+                    sb.AppendLine("      BREAK");
+                    sb.AppendLine("    ENDIF");
+                    sb.AppendLine("    !cur = !cur.OWNER");
+                    sb.AppendLine("    HANDLE ANY");
+                    sb.AppendLine("      BREAK");
+                    sb.AppendLine("    ENDHANDLE");
+                    sb.AppendLine("  ENDDO");
+                    sb.AppendLine("  IF (!isSupp) THEN");
+                    sb.AppendLine("    SKIP");
+                    sb.AppendLine("  ENDIF");
+
+                    sb.AppendLine("  !nm = ''");
+                    sb.AppendLine("  !nm = !d.NAME");
+                    sb.AppendLine("  HANDLE ANY");
+                    sb.AppendLine("  ENDHANDLE");
+                    sb.AppendLine("  !gotBox = FALSE");
+                    sb.AppendLine("  !wv = !d.WVOLUME");
+                    sb.AppendLine("  HANDLE ANY");
+                    sb.AppendLine("    !gotBox = FALSE");
+                    sb.AppendLine("  ELSEHANDLE NONE");
+                    sb.AppendLine("    IF (!wv.SIZE() GE 6) THEN");
+                    sb.AppendFormat("      !out.append('{0}~' + !nm + '~' + !wv[1].STRING() + '~' + !wv[2].STRING() + '~' + !wv[3].STRING() + '~' + !wv[4].STRING() + '~' + !wv[5].STRING() + '~' + !wv[6].STRING())\r\n", tp);
+                    sb.AppendLine("      !gotBox = TRUE");
+                    sb.AppendLine("    ENDIF");
+                    sb.AppendLine("  ENDHANDLE");
+
+                    if (tp == "SCTN" || tp == "GENSEC")
+                    {
+                        sb.AppendLine("  IF (NOT !gotBox) THEN");
+                        sb.AppendLine("    !ps = !d.POSS.WRT(WORLD)");
+                        sb.AppendLine("    !pe = !d.POSE.WRT(WORLD)");
+                        sb.AppendLine("    HANDLE ANY");
+                        sb.AppendLine("    ELSEHANDLE NONE");
+                        sb.AppendFormat("      !out.append('LINE_{0}~' + !nm + '~' + !ps.EAST.STRING() + '~' + !ps.NORTH.STRING() + '~' + !ps.UP.STRING() + '~' + !pe.EAST.STRING() + '~' + !pe.NORTH.STRING() + '~' + !pe.UP.STRING())\r\n", tp);
+                        sb.AppendLine("    ENDHANDLE");
+                        sb.AppendLine("  ENDIF");
+                    }
+                    sb.AppendLine("ENDDO");
+                }
+
+                sb.AppendLine("$!saved");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendFormat("!f = object FILE('{0}')\r\n", pmlOut);
+                sb.AppendLine("!f.writefile('OVERWRITE', !out)");
+
+                _isInternalBusy = true;
+                try
+                {
+                    File.WriteAllText(macPath, sb.ToString(), Encoding.ASCII);
+                    RunMacroFile(macPath);
+                }
+                finally
+                {
+                    _isInternalBusy = false;
+                }
+
+                if (File.Exists(outPath))
+                {
+                    foreach (string raw in File.ReadAllLines(outPath))
+                    {
+                        string ln = raw.Trim();
+                        if (string.IsNullOrEmpty(ln)) continue;
+                        string[] tk = ln.Split('~');
+                        if (tk.Length < 8) continue;
+
+                        string tp = tk[0].Trim();
+                        string nm = tk[1].Trim();
+                        double x1 = ParseDistanceMm(tk[2], double.NaN);
+                        double y1 = ParseDistanceMm(tk[3], double.NaN);
+                        double z1 = ParseDistanceMm(tk[4], double.NaN);
+                        double x2 = ParseDistanceMm(tk[5], double.NaN);
+                        double y2 = ParseDistanceMm(tk[6], double.NaN);
+                        double z2 = ParseDistanceMm(tk[7], double.NaN);
+                        if (double.IsNaN(x1) || double.IsNaN(y1) || double.IsNaN(z1) ||
+                            double.IsNaN(x2) || double.IsNaN(y2) || double.IsNaN(z2))
+                            continue;
+
+                        double pad = tp.StartsWith("LINE_", StringComparison.Ordinal) ? 100.0 : 0.0;
+                        surfaces.Add(new ScannedStructureSurface
+                        {
+                            ElementType = tp.Replace("LINE_", ""),
+                            Name = string.IsNullOrEmpty(nm) ? tp.Replace("LINE_", "") : nm,
+                            MinXMm = Math.Min(x1, x2) - pad,
+                            MaxXMm = Math.Max(x1, x2) + pad,
+                            MinYMm = Math.Min(y1, y2) - pad,
+                            MaxYMm = Math.Max(y1, y2) + pad,
+                            MinZMm = Math.Min(z1, z2) - pad,
+                            MaxZMm = Math.Max(z1, z2) + pad
+                        });
+                    }
+                }
+
+                statusMessage = string.Format("{0} المان سازه‌ای/کف برای محاسبه هوشمند ارتفاع پایه شناسایی شد.", surfaces.Count);
+            }
+            catch (Exception ex)
+            {
+                statusMessage = "خطا در اسکن سازه‌ها: " + ex.Message;
+            }
+            return surfaces;
+        }
+
         #endregion
 
         private SupportBuildRequest ReadSupportFromTargetElement(

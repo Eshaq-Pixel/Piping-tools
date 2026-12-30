@@ -92,6 +92,8 @@ namespace VfrPipeSupport.UI
             string scopeExpr,
             string targetSupportZone,
             out string statusMessage);
+        List<VfrPipeSupport.Core.Engine.ScannedStructureSurface> ScanStructureSurfacesForAutoHeight(
+            out string statusMessage);
     }
 
     /// <summary>
