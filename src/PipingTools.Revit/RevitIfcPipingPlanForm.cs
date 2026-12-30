@@ -232,11 +232,13 @@ namespace PipingIso.Revit
 
             _chkApplyTrueNorth = new CheckBox
             {
-                Text = "چرخش هم‌راستا با True North",
-                Checked = false, // NEVER rotate unexpectedly unless user explicitly asks!
+                Text = Math.Abs(_hostInfo.HostTrueNorthDeg) > 0.05
+                    ? string.Format(CultureInfo.InvariantCulture, "هم‌راستاسازی با True North ({0:0.##}°)", _hostInfo.HostTrueNorthDeg)
+                    : "چرخش هم‌راستا با True North",
+                Checked = Math.Abs(_hostInfo.HostTrueNorthDeg) > 0.05,
                 AutoSize = true,
                 Location = new System.Drawing.Point(486, 48),
-                Font = new Font("Segoe UI", 8.3F, FontStyle.Bold),
+                Font = new Font("Segoe UI", 8.2F, FontStyle.Bold),
                 ForeColor = VfrBrandingBar.SlateMid
             };
             var lblAng = new Label { Text = "زاویه دستی (°):", AutoSize = true, Location = new System.Drawing.Point(674, 48), Font = new Font("Segoe UI", 8.3F) };

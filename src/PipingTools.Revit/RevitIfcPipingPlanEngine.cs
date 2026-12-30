@@ -87,6 +87,10 @@ namespace PipingIso.Revit
         private const string PlanTagNoteTypeName = "PipingTools IFC Plan Tag - Boxed";
         private const string PlanTagPlainTypeName = "PipingTools IFC Plan Tag - Clean";
 
+        private static readonly Regex RxIfcSitePlacement = new Regex(@"IFCSITE\([^;]*,#(\d+),", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex RxLocalPlacementAxis = new Regex(@"#(\d+)\s*=\s*IFCLOCALPLACEMENT\([^,]*,#(\d+)\)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex RxAxisPoint = new Regex(@"#(\d+)\s*=\s*IFCAXIS2PLACEMENT3D\(#(\d+),", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex RxCartPoint3D = new Regex(@"#(\d+)\s*=\s*IFCCARTESIANPOINT\(\(([-0-9.E+]+),([-0-9.E+]+),([-0-9.E+]+)\)\)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex RxUtmE = new Regex(@"IFCPROPERTYSINGLEVALUE\('UTM_Easting_mm',[^,]*,IFCREAL\(([-0-9.E+]+)\)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex RxUtmN = new Regex(@"IFCPROPERTYSINGLEVALUE\('UTM_Northing_mm',[^,]*,IFCREAL\(([-0-9.E+]+)\)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex RxUtmEl = new Regex(@"IFCPROPERTYSINGLEVALUE\('UTM_Elevation_mm',[^,]*,IFCREAL\(([-0-9.E+]+)\)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -431,7 +435,8 @@ namespace PipingIso.Revit
         }
 
         /// <summary>
-        /// Directly Links a user-chosen .IFC file into Revit and places ONLY that new IFC Link
+        /// Directly Links a user-chosen .IFC file into Revit (automatically converting to .ifc.RVT first via OpenIFCDocument
+        /// so brand-new IFC files NEVER throw FileArgumentNotFoundException!) and places ONLY that IFC Link
         /// accurately onto the host Revit project's UTM Shared Coordinates and user's specified Target Elevation!
         /// Never touches or rotates any other existing link in the project.
         /// </summary>
@@ -456,36 +461,126 @@ namespace PipingIso.Revit
             string ifcPath = utmOpts.NewIfcFilePath;
             string rvtCachePath = ifcPath + ".RVT";
 
-            // 1. Pre-read exact UTM anchor directly from the .ifc text file (~3 ms!)
+            // 1. Pre-read exact UTM anchor directly from the .ifc file (IfcSite placement + Pset UTM_Easting_mm)
             TryParseUtmFromRawIfcFile(ifcPath, out double? fileUtmE, out double? fileUtmN, out double? fileUtmEl);
 
-            RevitLinkInstance newLinkInst = null;
+            // 2. Check if this IFC is ALREADY linked in the current document
+            RevitLinkType existingType = null;
+            RevitLinkInstance existingInst = null;
+            foreach (RevitLinkType lt in new FilteredElementCollector(doc).OfClass(typeof(RevitLinkType)).Cast<RevitLinkType>())
+            {
+                try
+                {
+                    var ext = lt.GetExternalFileReference();
+                    if (ext == null) continue;
+                    string p = ModelPathUtils.ConvertModelPathToUserVisiblePath(ext.GetAbsolutePath());
+                    if (string.Equals(p, rvtCachePath, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(p, ifcPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        existingType = lt;
+                        break;
+                    }
+                }
+                catch { }
+            }
+
+            if (existingType != null)
+            {
+                existingInst = new FilteredElementCollector(doc)
+                    .OfClass(typeof(RevitLinkInstance))
+                    .Cast<RevitLinkInstance>()
+                    .FirstOrDefault(li => li.GetTypeId() == existingType.Id);
+            }
+
+            // 3. Convert .IFC -> .ifc.RVT BEFORE CreateFromIFC if cache doesn't exist or is older than .ifc!
+            //    (RevitLinkType.CreateFromIFC requires a valid pre-converted .ifc.RVT file at revitLinkedFilePath!)
+            bool needsConversion = !File.Exists(rvtCachePath) ||
+                                   (existingType == null && File.GetLastWriteTimeUtc(ifcPath) > File.GetLastWriteTimeUtc(rvtCachePath));
+            if (needsConversion)
+            {
+                // If an existing link holds a file lock on rvtCachePath, use a clean versioned cache path
+                if (existingType == null && File.Exists(rvtCachePath))
+                {
+                    try { File.Delete(rvtCachePath); }
+                    catch
+                    {
+                        string dir = Path.GetDirectoryName(ifcPath) ?? Path.GetTempPath();
+                        string stem = Path.GetFileNameWithoutExtension(ifcPath);
+                        rvtCachePath = Path.Combine(dir, stem + "_" + DateTime.Now.ToString("HHmmss", CultureInfo.InvariantCulture) + ".ifc.RVT");
+                    }
+                }
+
+                var ifcImpOpts = new Autodesk.Revit.DB.IFC.IFCImportOptions
+                {
+                    Action = Autodesk.Revit.DB.IFC.IFCImportAction.Link,
+                    Intent = Autodesk.Revit.DB.IFC.IFCImportIntent.Reference,
+                    AutoJoin = false,
+                    AutocorrectOffAxisLines = false
+                };
+
+                Document convertedDoc = doc.Application.OpenIFCDocument(ifcPath, ifcImpOpts);
+                if (convertedDoc == null)
+                {
+                    statusMessage = "تبدیل فایل IFC توسط موتور داخلی Revit ناموفق بود.";
+                    return -1;
+                }
+                try
+                {
+                    convertedDoc.SaveAs(rvtCachePath, new SaveAsOptions { OverwriteExistingFile = true });
+                }
+                finally
+                {
+                    try { convertedDoc.Close(false); } catch { }
+                }
+            }
+
+            RevitLinkInstance targetInst = existingInst;
             using (var tx = new Transaction(doc, "PipingTools: Link IFC on UTM & Custom Elevation"))
             {
                 tx.Start();
 
-                var linkOpts = new RevitLinkOptions(false);
-                LinkLoadResult loadRes = RevitLinkType.CreateFromIFC(doc, ifcPath, rvtCachePath, true, linkOpts);
-                if (loadRes == null || loadRes.ElementId == ElementId.InvalidElementId)
+                if (existingType == null)
                 {
-                    tx.RollBack();
-                    statusMessage = "درج (Link) فایل IFC در Revit ناموفق بود.";
-                    return -1;
+                    var linkOpts = new RevitLinkOptions(false);
+                    LinkLoadResult loadRes = null;
+                    try
+                    {
+                        loadRes = RevitLinkType.CreateFromIFC(doc, ifcPath, rvtCachePath, false, linkOpts);
+                    }
+                    catch
+                    {
+                        ModelPath mp = ModelPathUtils.ConvertUserVisiblePathToModelPath(rvtCachePath);
+                        loadRes = RevitLinkType.Create(doc, mp, linkOpts);
+                    }
+
+                    if (loadRes == null || loadRes.ElementId == ElementId.InvalidElementId)
+                    {
+                        tx.RollBack();
+                        statusMessage = "درج (Link) فایل IFC در Revit ناموفق بود.";
+                        return -1;
+                    }
+                    targetInst = RevitLinkInstance.Create(doc, loadRes.ElementId);
+                }
+                else
+                {
+                    try { existingType.Reload(); } catch { }
+                    if (targetInst == null)
+                        targetInst = RevitLinkInstance.Create(doc, existingType.Id);
                 }
 
-                newLinkInst = RevitLinkInstance.Create(doc, loadRes.ElementId);
-                if (newLinkInst == null)
+                if (targetInst == null)
                 {
                     tx.RollBack();
                     statusMessage = "ایجاد نمونه لینک IFC در مدل ناموفق بود.";
                     return -1;
                 }
 
-                AlignSingleLinkInstanceInOpenTransaction(doc, newLinkInst, utmOpts, fileUtmE, fileUtmN, fileUtmEl, out statusMessage);
+                doc.Regenerate();
+                AlignSingleLinkInstanceInOpenTransaction(doc, targetInst, utmOpts, fileUtmE, fileUtmN, fileUtmEl, out statusMessage);
                 tx.Commit();
             }
 
-            return newLinkInst != null ? newLinkInst.Id.Value : -1;
+            return targetInst != null ? targetInst.Id.Value : -1;
         }
 
         /// <summary>
@@ -625,15 +720,10 @@ namespace PipingIso.Revit
                 catch { }
             }
 
-            // 3. Measure actual current bounding box of THIS link in host Revit coordinates
-            BoundingBoxXYZ linkBb = null;
-            try { linkBb = linkInst.get_BoundingBox(null); } catch { }
+            // 3. Measure ACTUAL PIPING ELEMENTS bounding box inside THIS link (ignoring Levels/Site/Grids at 0,0,0
+            //    which previously polluted linkInst.get_BoundingBox(null) and caused half-coordinate XY shift!)
             Transform curXf = linkInst.GetTotalTransform();
-            XYZ curRefPt = linkBb != null
-                ? new XYZ(0.5 * (linkBb.Min.X + linkBb.Max.X), 0.5 * (linkBb.Min.Y + linkBb.Max.Y), linkBb.Min.Z)
-                : curXf.Origin;
-            double curMinZFt = linkBb != null ? linkBb.Min.Z : curXf.Origin.Z;
-            double curBaseOriginZFt = curXf.Origin.Z;
+            ComputePhysicalPipingBoundsInHostSpace(linkDoc, curXf, linkInst, out XYZ curRefPt, out double curMinZFt);
 
             bool wasPinned = linkInst.Pinned;
             if (wasPinned) linkInst.Pinned = false;
@@ -652,18 +742,13 @@ namespace PipingIso.Revit
                 {
                     Line axisZ = Line.CreateBound(curRefPt, curRefPt + XYZ.BasisZ);
                     ElementTransformUtils.RotateElement(doc, linkInst.Id, axisZ, rotDelta);
-                    // Re-read position after rotation
-                    try { linkBb = linkInst.get_BoundingBox(null); } catch { }
+                    doc.Regenerate();
                     curXf = linkInst.GetTotalTransform();
-                    curRefPt = linkBb != null
-                        ? new XYZ(0.5 * (linkBb.Min.X + linkBb.Max.X), 0.5 * (linkBb.Min.Y + linkBb.Max.Y), linkBb.Min.Z)
-                        : curXf.Origin;
-                    curMinZFt = linkBb != null ? linkBb.Min.Z : curXf.Origin.Z;
-                    curBaseOriginZFt = curXf.Origin.Z;
+                    ComputePhysicalPipingBoundsInHostSpace(linkDoc, curXf, linkInst, out curRefPt, out curMinZFt);
                 }
             }
 
-            // 5. Compute exact XY move to Host Revit UTM (if IFC has UTM anchor) and exact Z move to User's Elevation!
+            // 5. Compute exact XY move from ACTUAL pipe centroid -> Host Revit UTM and exact Z move -> User's Elevation!
             double moveXFt = 0.0;
             double moveYFt = 0.0;
             if (ifcUtmE.HasValue && ifcUtmN.HasValue)
@@ -684,11 +769,16 @@ namespace PipingIso.Revit
             else if (utmOpts.ElevationMode == IfcElevationAlignMode.KeepIfcUtmElevation && ifcUtmEl.HasValue)
             {
                 double targetZFt = (ifcUtmEl.Value - hostZ0Mm) / MmPerFt;
-                moveZFt = targetZFt - curBaseOriginZFt;
+                moveZFt = targetZFt - curMinZFt;
             }
-            else // BaseDatumToTargetEl (Default: IFC's base origin 0.000 sits cleanly on User's TargetElevationMm!)
+            else // BaseDatumToTargetEl: places lowest pipe / IFC Z-base cleanly at user's TargetElevationMm!
             {
-                moveZFt = (utmOpts.TargetElevationMm / MmPerFt) - curBaseOriginZFt;
+                // If pipes inside IFC already include huge sea-level EL (e.g. 1472m from IfcSite), shift relative to curMinZFt;
+                // otherwise shift relative to link base Z=0 so relative heights stay intact.
+                bool hasHugeSeaLevelZ = Math.Abs(curMinZFt * MmPerFt) > 100000.0;
+                moveZFt = hasHugeSeaLevelZ
+                    ? ((utmOpts.TargetElevationMm / MmPerFt) - curMinZFt)
+                    : ((utmOpts.TargetElevationMm / MmPerFt) - curXf.Origin.Z);
             }
 
             XYZ moveVec = new XYZ(moveXFt, moveYFt, moveZFt);
@@ -704,12 +794,13 @@ namespace PipingIso.Revit
             ProjectPosition verified = hostLoc.GetProjectPosition(finalPt);
             string utmNote = (ifcUtmE.HasValue && ifcUtmN.HasValue)
                 ? string.Format(CultureInfo.InvariantCulture,
-                    "مختصات نهایی تاییدشده در Revit UTM:\r\n• E = {0:0.000} m | N = {1:0.000} m\r\n• تراز درج‌شده: {2:+0.000;-0.000;0.000} m (افست Z اعمال‌شده: {3:+0.000;-0.000;0.000} m)",
+                    "مختصات نهایی تاییدشده مرکز لوله‌ها در Revit UTM:\r\n• E = {0:0.000} m (هدف IFC: {4:0.000} m)\r\n• N = {1:0.000} m (هدف IFC: {5:0.000} m)\r\n• کف پایین‌ترین لوله (Z داخلی رویت): {2:+0.000;-0.000;0.000} m (جابه‌جایی dZ={3:+0.000;-0.000;0.000} m)",
                     verified.EastWest * 0.3048, verified.NorthSouth * 0.3048,
-                    utmOpts.TargetElevationMm / 1000.0, moveZFt * 0.3048)
+                    (curMinZFt + moveZFt) * 0.3048, moveZFt * 0.3048,
+                    ifcUtmE.Value / 1000.0, ifcUtmN.Value / 1000.0)
                 : string.Format(CultureInfo.InvariantCulture,
                     "متادیتای UTM داخل فایل IFC یافت نشد، اما تراز ارتفاعی لینک دقیقاً روی {0:+0.000;-0.000;0.000} m تنظیم شد.",
-                    utmOpts.TargetElevationMm / 1000.0);
+                    (curMinZFt + moveZFt) * 0.3048);
 
             statusMessage = string.Format(
                 "فقط لینک انتخابی '{0}' با موفقیت روی مختصات UTM و تراز مشخص‌شده تنظیم شد (سایر لینک‌ها بدون تغییر ماندند — Ctrl+Z قابل بازگشت):\r\n{1}",
@@ -717,39 +808,176 @@ namespace PipingIso.Revit
             return true;
         }
 
+        /// <summary>
+        /// Computes the exact 3D bounding-box center (XY) and minimum Z of ONLY physical piping elements inside linkDoc
+        /// (excluding Levels, Grids, Sites, and origin datums that would otherwise skew linkInst.get_BoundingBox(null)!).
+        /// </summary>
+        private static void ComputePhysicalPipingBoundsInHostSpace(
+            Document linkDoc,
+            Transform linkToHost,
+            RevitLinkInstance fallbackInst,
+            out XYZ pipesCenterHost,
+            out double pipesMinZHostFt)
+        {
+            double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue;
+            double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
+            bool foundAny = false;
+
+            if (linkDoc != null)
+            {
+                var cats = new List<BuiltInCategory>
+                {
+                    BuiltInCategory.OST_PipeCurves,
+                    BuiltInCategory.OST_PipeFitting,
+                    BuiltInCategory.OST_PipeAccessory,
+                    BuiltInCategory.OST_MechanicalEquipment,
+                    BuiltInCategory.OST_GenericModel,
+                    BuiltInCategory.OST_PlumbingFixtures,
+                    BuiltInCategory.OST_SpecialityEquipment
+                };
+                var elems = new FilteredElementCollector(linkDoc)
+                    .WherePasses(new ElementMulticategoryFilter(cats))
+                    .WhereElementIsNotElementType()
+                    .ToElements();
+
+                foreach (Element el in elems)
+                {
+                    try
+                    {
+                        BoundingBoxXYZ bb = el.get_BoundingBox(null);
+                        if (bb == null) continue;
+                        XYZ[] pts =
+                        {
+                            linkToHost.OfPoint(new XYZ(bb.Min.X, bb.Min.Y, bb.Min.Z)),
+                            linkToHost.OfPoint(new XYZ(bb.Max.X, bb.Min.Y, bb.Min.Z)),
+                            linkToHost.OfPoint(new XYZ(bb.Min.X, bb.Max.Y, bb.Min.Z)),
+                            linkToHost.OfPoint(new XYZ(bb.Max.X, bb.Max.Y, bb.Min.Z)),
+                            linkToHost.OfPoint(new XYZ(bb.Min.X, bb.Min.Y, bb.Max.Z)),
+                            linkToHost.OfPoint(new XYZ(bb.Max.X, bb.Min.Y, bb.Max.Z)),
+                            linkToHost.OfPoint(new XYZ(bb.Min.X, bb.Max.Y, bb.Max.Z)),
+                            linkToHost.OfPoint(new XYZ(bb.Max.X, bb.Max.Y, bb.Max.Z))
+                        };
+                        foreach (XYZ p in pts)
+                        {
+                            if (p.X < minX) minX = p.X;
+                            if (p.Y < minY) minY = p.Y;
+                            if (p.Z < minZ) minZ = p.Z;
+                            if (p.X > maxX) maxX = p.X;
+                            if (p.Y > maxY) maxY = p.Y;
+                            if (p.Z > maxZ) maxZ = p.Z;
+                        }
+                        foundAny = true;
+                    }
+                    catch { }
+                }
+            }
+
+            if (foundAny)
+            {
+                pipesCenterHost = new XYZ(0.5 * (minX + maxX), 0.5 * (minY + maxY), minZ);
+                pipesMinZHostFt = minZ;
+                return;
+            }
+
+            BoundingBoxXYZ fb = null;
+            try { fb = fallbackInst.get_BoundingBox(null); } catch { }
+            pipesCenterHost = fb != null
+                ? new XYZ(0.5 * (fb.Min.X + fb.Max.X), 0.5 * (fb.Min.Y + fb.Max.Y), fb.Min.Z)
+                : linkToHost.Origin;
+            pipesMinZHostFt = fb != null ? fb.Min.Z : linkToHost.Origin.Z;
+        }
+
         private static void TryParseUtmFromRawIfcFile(string ifcPath, out double? utmE, out double? utmN, out double? utmEl)
         {
             utmE = null; utmN = null; utmEl = null;
             try
             {
-                // Read first 16 KB + last 64 KB (where IfcSite / IfcMapConversion / Pset_PdmsPipingCommon live!)
+                // Pass 1 (Instant < 1ms): Read first 16 KB to extract IFCSITE LocalPlacement -> CartesianPoint (e.g. #22=(1966224.7, 282191.4, 1472753.8))
+                string headText;
                 using (var fs = new FileStream(ifcPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 {
-                    long len = fs.Length;
-                    int headLen = (int)Math.Min(len, 16384);
+                    int headLen = (int)Math.Min(fs.Length, 24576);
                     byte[] headBuf = new byte[headLen];
                     fs.Read(headBuf, 0, headLen);
-                    string chunk = System.Text.Encoding.ASCII.GetString(headBuf);
+                    headText = System.Text.Encoding.ASCII.GetString(headBuf);
+                }
 
-                    if (len > headLen)
+                // Check Pset values if present in header/top block
+                Match mE = RxUtmE.Match(headText);
+                Match mN = RxUtmN.Match(headText);
+                Match mEl = RxUtmEl.Match(headText);
+                if (mE.Success && double.TryParse(mE.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double he)) utmE = he;
+                if (mN.Success && double.TryParse(mN.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double hn)) utmN = hn;
+                if (mEl.Success && double.TryParse(mEl.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double hz)) utmEl = hz;
+
+                // Resolve IFCSITE -> IFCLOCALPLACEMENT -> IFCAXIS2PLACEMENT3D -> IFCCARTESIANPOINT in top block!
+                if (!utmE.HasValue || !utmN.HasValue)
+                {
+                    Match ms = RxIfcSitePlacement.Match(headText);
+                    if (ms.Success)
                     {
-                        int tailLen = (int)Math.Min(len - headLen, 131072);
-                        fs.Seek(len - tailLen, SeekOrigin.Begin);
-                        byte[] tailBuf = new byte[tailLen];
-                        fs.Read(tailBuf, 0, tailLen);
-                        chunk += "\n" + System.Text.Encoding.ASCII.GetString(tailBuf);
+                        string sitePlaceId = ms.Groups[1].Value;
+                        var placeToAxis = new Dictionary<string, string>();
+                        foreach (Match mp in RxLocalPlacementAxis.Matches(headText))
+                            placeToAxis[mp.Groups[1].Value] = mp.Groups[2].Value;
+                        var axisToPt = new Dictionary<string, string>();
+                        foreach (Match ma in RxAxisPoint.Matches(headText))
+                            axisToPt[ma.Groups[1].Value] = ma.Groups[2].Value;
+
+                        if (placeToAxis.TryGetValue(sitePlaceId, out string axisId) &&
+                            axisToPt.TryGetValue(axisId, out string ptId))
+                        {
+                            foreach (Match mc in RxCartPoint3D.Matches(headText))
+                            {
+                                if (mc.Groups[1].Value == ptId)
+                                {
+                                    if (double.TryParse(mc.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double sx) &&
+                                        double.TryParse(mc.Groups[3].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double sy) &&
+                                        double.TryParse(mc.Groups[4].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double sz) &&
+                                        (Math.Abs(sx) > 1.0 || Math.Abs(sy) > 1.0))
+                                    {
+                                        utmE = sx; utmN = sy; utmEl = sz;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
                     }
+                }
 
-                    Match mE = RxUtmE.Match(chunk);
-                    Match mN = RxUtmN.Match(chunk);
-                    Match mEl = RxUtmEl.Match(chunk);
-                    if (!mE.Success) mE = RxOrigE.Match(chunk);
-                    if (!mN.Success) mN = RxOrigN.Match(chunk);
-                    if (!mEl.Success) mEl = RxOrigEl.Match(chunk);
+                // Pass 2 (Full fast streaming scan for UTM_Easting_mm / PDMS_OriginShift_E_mm if not yet found)
+                if (!utmE.HasValue || !utmN.HasValue)
+                {
+                    using (var sr = new StreamReader(new FileStream(ifcPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite), System.Text.Encoding.ASCII))
+                    {
+                        string line;
+                        while ((line = sr.ReadLine()) != null)
+                        {
+                            if (line.IndexOf("UTM_", StringComparison.OrdinalIgnoreCase) < 0 &&
+                                line.IndexOf("PDMS_OriginShift_", StringComparison.OrdinalIgnoreCase) < 0)
+                                continue;
 
-                    if (mE.Success && double.TryParse(mE.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double de)) utmE = de;
-                    if (mN.Success && double.TryParse(mN.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double dn)) utmN = dn;
-                    if (mEl.Success && double.TryParse(mEl.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double dz)) utmEl = dz;
+                            if (!utmE.HasValue)
+                            {
+                                Match me = RxUtmE.Match(line);
+                                if (!me.Success) me = RxOrigE.Match(line);
+                                if (me.Success && double.TryParse(me.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double de)) utmE = de;
+                            }
+                            if (!utmN.HasValue)
+                            {
+                                Match mn = RxUtmN.Match(line);
+                                if (!mn.Success) mn = RxOrigN.Match(line);
+                                if (mn.Success && double.TryParse(mn.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double dn)) utmN = dn;
+                            }
+                            if (!utmEl.HasValue)
+                            {
+                                Match mz = RxUtmEl.Match(line);
+                                if (!mz.Success) mz = RxOrigEl.Match(line);
+                                if (mz.Success && double.TryParse(mz.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double dz)) utmEl = dz;
+                            }
+                            if (utmE.HasValue && utmN.HasValue && utmEl.HasValue) break;
+                        }
+                    }
                 }
             }
             catch { }
