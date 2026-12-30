@@ -34,6 +34,13 @@ namespace VfrPipeSupport.UI
         private CheckBox _chkInsulation;
         private CheckBox _chkSupports;
         private CheckBox _chkSeparatePerLine;
+        private ComboBox _cmbCoordMode;
+        private NumericUpDown _numRevitBaseEl;
+        private CheckBox _chkCustomPlantDatum;
+        private NumericUpDown _numPlantDatumEl;
+        private NumericUpDown _numRefE;
+        private NumericUpDown _numRefN;
+        private NumericUpDown _numRotDeg;
         private Label _lblStatus;
         private Label _lblBadge;
 
@@ -53,9 +60,9 @@ namespace VfrPipeSupport.UI
 
         private void BuildUi()
         {
-            Text = "Piping Tools — خروجی مدل سه‌بعدی IFC لوله‌ها از PDMS / E3D (IFC 2x3 & IFC 4)";
-            Size = new Size(920, 700);
-            MinimumSize = new Size(800, 560);
+            Text = "Piping Tools — خروجی مدل سه‌بعدی IFC لوله‌ها از PDMS / E3D با تبدیل مختصات Revit (0,0)";
+            Size = new Size(960, 770);
+            MinimumSize = new Size(860, 640);
             StartPosition = FormStartPosition.CenterParent;
             Font = new Font("Segoe UI", 9F);
             BackColor = VfrBrandingBar.CanvasLight;
@@ -119,30 +126,30 @@ namespace VfrPipeSupport.UI
 
             var lblScope = new Label
             {
-                Text = "محدوده مدل (Scope):",
+                Text = "محدوده (SITE / ZONE):",
                 AutoSize = true,
-                Location = new Point(14, 12),
-                Font = new Font("Segoe UI", 8.8F, FontStyle.Bold),
+                Location = new Point(12, 12),
+                Font = new Font("Segoe UI", 8.6F, FontStyle.Bold),
                 ForeColor = VfrBrandingBar.SlateMid
             };
             _cmbScope = new ComboBox
             {
-                Location = new Point(136, 9),
-                Width = 320,
+                Location = new Point(144, 9),
+                Width = 330,
+                DropDownWidth = 480,
                 DropDownStyle = ComboBoxStyle.DropDownList
             };
-            _cmbScope.Items.Add("(All Piping Sites in MDB)");
+            _cmbScope.Items.Add(new PdmsScopeItem { Kind = "ALL", PdmsExpr = "", DisplayText = "(All Piping Sites in MDB)" });
             if (_host != null)
             {
                 string ceLabel;
                 _ceExpr = _host.GetActiveCeScopeExpression(out ceLabel);
                 if (!string.IsNullOrEmpty(_ceExpr))
-                    _cmbScope.Items.Add("[CE] " + ceLabel);
+                    _cmbScope.Items.Add(new PdmsScopeItem { Kind = "CE", PdmsExpr = _ceExpr, DisplayText = "[CE] " + ceLabel });
 
-                foreach (string s in _host.GetAvailablePipingSites())
+                foreach (var scItem in _host.GetAvailableSitesAndZones())
                 {
-                    if (!string.IsNullOrEmpty(s) && !_cmbScope.Items.Contains(s))
-                        _cmbScope.Items.Add(s);
+                    _cmbScope.Items.Add(scItem);
                 }
             }
             _cmbScope.SelectedIndex = 0;
@@ -151,7 +158,7 @@ namespace VfrPipeSupport.UI
             var btnScan = new Button
             {
                 Text = "↻ اسکن خطوط لوله از PDMS",
-                Location = new Point(466, 8),
+                Location = new Point(484, 8),
                 Width = 186,
                 Height = 28
             };
@@ -161,7 +168,7 @@ namespace VfrPipeSupport.UI
             var btnColors = new Button
             {
                 Text = "■ تنظیم رنگ کلاس خطوط",
-                Location = new Point(660, 8),
+                Location = new Point(678, 8),
                 Width = 184,
                 Height = 28
             };
@@ -260,6 +267,157 @@ namespace VfrPipeSupport.UI
             _grid.CellFormatting += OnGridCellFormatting;
             gridWrap.Controls.Add(_grid);
 
+            // ================= REVIT (0,0) COORDINATE & ELEVATION CARD =================
+            var coordCard = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 82,
+                BackColor = Color.FromArgb(240, 249, 255),
+                Padding = new Padding(14, 6, 14, 6)
+            };
+            coordCard.Paint += (s, e) =>
+            {
+                using (var p = new Pen(Color.FromArgb(125, 211, 252), 1))
+                    e.Graphics.DrawLine(p, 0, 0, coordCard.Width, 0);
+            };
+
+            var lblCoordMode = new Label
+            {
+                Text = "مختصات Revit (0,0):",
+                AutoSize = true,
+                Location = new Point(14, 12),
+                Font = new Font("Segoe UI", 8.6F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(3, 105, 161)
+            };
+            _cmbCoordMode = new ComboBox
+            {
+                Location = new Point(136, 9),
+                Width = 340,
+                DropDownStyle = ComboBoxStyle.DropDownList
+            };
+            _cmbCoordMode.Items.AddRange(new object[]
+            {
+                "Revit (0,0) خودکار — مرکز مدل روی (0,0) (پیشنهادی)",
+                "Revit (0,0) خودکار — گوشه پایین‌چپ (Min E,N) روی (0,0)",
+                "مختصات مرجع دستی (Ref E / N / EL -> Revit 0,0)",
+                "مختصات اصلی PDMS World (بدون جابه‌جایی)"
+            });
+            _cmbCoordMode.SelectedIndex = 0;
+
+            var lblRevitEl = new Label
+            {
+                Text = "تراز پایه Revit (mm):",
+                AutoSize = true,
+                Location = new Point(490, 12),
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = VfrBrandingBar.SlateMid
+            };
+            _numRevitBaseEl = new NumericUpDown
+            {
+                Location = new Point(604, 9),
+                Width = 92,
+                Minimum = -100000,
+                Maximum = 500000,
+                DecimalPlaces = 0,
+                Increment = 500,
+                Value = 0
+            };
+
+            var lblRot = new Label
+            {
+                Text = "چرخش پلان (°):",
+                AutoSize = true,
+                Location = new Point(708, 12),
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                ForeColor = VfrBrandingBar.SlateMid
+            };
+            _numRotDeg = new NumericUpDown
+            {
+                Location = new Point(798, 9),
+                Width = 72,
+                Minimum = -360,
+                Maximum = 360,
+                DecimalPlaces = 2,
+                Increment = 90,
+                Value = 0
+            };
+
+            _chkCustomPlantDatum = new CheckBox
+            {
+                Text = "تراز مبدا پلنت PDMS (EL mm):",
+                Checked = false,
+                AutoSize = true,
+                Location = new Point(14, 46),
+                Font = new Font("Segoe UI", 8.4F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(30, 64, 175)
+            };
+            _numPlantDatumEl = new NumericUpDown
+            {
+                Location = new Point(198, 43),
+                Width = 98,
+                Minimum = -500000,
+                Maximum = 5000000,
+                DecimalPlaces = 0,
+                Increment = 1000,
+                Value = 100000,
+                Enabled = false
+            };
+
+            var lblRefE = new Label { Text = "Ref E (mm):", AutoSize = true, Location = new Point(314, 46), Font = new Font("Segoe UI", 8.4F, FontStyle.Bold) };
+            _numRefE = new NumericUpDown
+            {
+                Location = new Point(386, 43),
+                Width = 112,
+                Minimum = -50000000,
+                Maximum = 50000000,
+                DecimalPlaces = 0,
+                Increment = 1000,
+                Value = 0,
+                Enabled = false
+            };
+            var lblRefN = new Label { Text = "Ref N (mm):", AutoSize = true, Location = new Point(512, 46), Font = new Font("Segoe UI", 8.4F, FontStyle.Bold) };
+            _numRefN = new NumericUpDown
+            {
+                Location = new Point(584, 43),
+                Width = 112,
+                Minimum = -50000000,
+                Maximum = 50000000,
+                DecimalPlaces = 0,
+                Increment = 1000,
+                Value = 0,
+                Enabled = false
+            };
+
+            var lblCoordHint = new Label
+            {
+                Text = "(وقتی تیک EL خاموش باشد، پایین‌ترین لوله روی تراز پایه Revit می‌نشیند)",
+                AutoSize = true,
+                Location = new Point(704, 47),
+                Font = new Font("Segoe UI", 7.8F),
+                ForeColor = Color.FromArgb(71, 85, 105)
+            };
+
+            Action syncCoordEnable = () =>
+            {
+                int idx = _cmbCoordMode.SelectedIndex;
+                bool isRevit = (idx != 3);
+                bool isCustom = (idx == 2);
+                _numRevitBaseEl.Enabled = isRevit;
+                _numRotDeg.Enabled = isRevit;
+                _chkCustomPlantDatum.Enabled = isRevit;
+                _numPlantDatumEl.Enabled = isRevit && _chkCustomPlantDatum.Checked;
+                _numRefE.Enabled = isCustom;
+                _numRefN.Enabled = isCustom;
+            };
+            _cmbCoordMode.SelectedIndexChanged += (s, e) => syncCoordEnable();
+            _chkCustomPlantDatum.CheckedChanged += (s, e) => syncCoordEnable();
+
+            coordCard.Controls.AddRange(new Control[]
+            {
+                lblCoordMode, _cmbCoordMode, lblRevitEl, _numRevitBaseEl, lblRot, _numRotDeg,
+                _chkCustomPlantDatum, _numPlantDatumEl, lblRefE, _numRefE, lblRefN, _numRefN, lblCoordHint
+            });
+
             // ================= OPTIONS & EXPORT FOOTER =================
             var footer = new Panel
             {
@@ -334,6 +492,7 @@ namespace VfrPipeSupport.UI
 
             Controls.Add(gridWrap);
             Controls.Add(topBar);
+            Controls.Add(coordCard);
             Controls.Add(footer);
             Controls.Add(sponsorBar);
             Controls.Add(header);
@@ -343,6 +502,9 @@ namespace VfrPipeSupport.UI
         {
             if (_cmbScope == null || _cmbScope.SelectedIndex <= 0)
                 return "";
+            var scItem = _cmbScope.SelectedItem as PdmsScopeItem;
+            if (scItem != null)
+                return scItem.PdmsExpr ?? "";
             string txt = _cmbScope.SelectedItem.ToString();
             if (txt.StartsWith("[CE] ") && !string.IsNullOrEmpty(_ceExpr))
                 return _ceExpr;
@@ -518,7 +680,14 @@ namespace VfrPipeSupport.UI
                 IncludeSupports = _chkSupports.Checked,
                 IncludeInsulation = _chkInsulation.Checked,
                 SeparateFilePerLine = _chkSeparatePerLine.Checked,
-                SelectedPipeNames = (selectedItems.Count < _allPipes.Count) ? selectedSet : null
+                SelectedPipeNames = (selectedItems.Count < _allPipes.Count) ? selectedSet : null,
+                CoordinateMode = (IfcCoordinateMode)_cmbCoordMode.SelectedIndex,
+                TargetRevitBaseElMm = (double)_numRevitBaseEl.Value,
+                UseCustomPlantDatumEl = _chkCustomPlantDatum.Checked,
+                PlantBaseDatumElMm = (double)_numPlantDatumEl.Value,
+                RefOriginEMm = (double)_numRefE.Value,
+                RefOriginNMm = (double)_numRefN.Value,
+                PlanRotationDeg = (double)_numRotDeg.Value
             };
 
             string scope = GetSelectedScopeExpression();

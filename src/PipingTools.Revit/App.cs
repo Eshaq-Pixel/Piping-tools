@@ -37,6 +37,8 @@ namespace PipingIso.Revit
                 "Quick export ISOGEN PCF files (including VFR Pipe Supports) for all piping lines", "pcf");
             AddBtn(panelIso, "ExportNwcIfc", "Export\nNWC / NWD", dll, "PipingIso.Revit.ExportNwcIfcCommand",
                 "Export piping lines to Navisworks (NWC / NWD) with custom RGB colors by Line Class (Pipe Spec), plus IFC, DWG, SAT & STEP", "nwcifc");
+            AddBtn(panelIso, "IfcPipingPlan", "IFC Piping Plan\n& Sections", dll, "PipingIso.Revit.RevitIfcPipingPlanCommand",
+                "Auto-create Elevation Piping Plans, collision-free Pipe/Valve/Equipment Tags, and Pipe-Rack Cross-Sections directly from imported/linked IFC & Revit pipes", "ifcplan");
             panelIso.AddSeparator();
             AddBtn(panelIso, "ValveFlangeV2", "Auto Flange\n(Valve)", dll, "PipingIso.Revit.ValveFlangeCommand",
                 "Choose flange type (Weld Neck, Slip-On, Socket, etc.) and click any valve to place companion flanges on both sides", "flange");
@@ -116,6 +118,7 @@ namespace PipingIso.Revit
                         "params"     => System.Drawing.Color.FromArgb(79, 70, 229),
                         "pcf"        => System.Drawing.Color.FromArgb(217, 119, 6),
                         "nwcifc"     => System.Drawing.Color.FromArgb(2, 132, 199),
+                        "ifcplan"    => System.Drawing.Color.FromArgb(13, 148, 136),
                         "stress"     => System.Drawing.Color.FromArgb(147, 51, 234),
                         "pickflange" => System.Drawing.Color.FromArgb(220, 38, 38),
                         "flange"     => System.Drawing.Color.FromArgb(5, 150, 105),
@@ -173,6 +176,15 @@ namespace PipingIso.Revit
                             g.DrawLine(penC, 16 * s, 16 * s, 16 * s, 26 * s);
                             g.DrawLine(penC, 16 * s, 16 * s, 7 * s, 11 * s);
                             g.DrawLine(penC, 16 * s, 16 * s, 25 * s, 11 * s);
+                        }
+                        else if (kind == "ifcplan")
+                        {
+                            // Plan sheet + pipe rack lines + section cut arrow
+                            g.DrawRectangle(penW, 6 * s, 7 * s, 20 * s, 18 * s);
+                            g.DrawLine(penC, 9 * s, 12 * s, 23 * s, 12 * s);
+                            g.DrawLine(penC, 9 * s, 16 * s, 23 * s, 16 * s);
+                            g.DrawLine(penW, 16 * s, 8 * s, 16 * s, 24 * s);
+                            g.FillEllipse(brR, 14 * s, 18.5f * s, 4 * s, 4 * s);
                         }
                         else if (kind == "stress")
                         {

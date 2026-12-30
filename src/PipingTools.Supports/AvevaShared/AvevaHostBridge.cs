@@ -1260,6 +1260,125 @@ namespace VfrPipeSupport.Aveva
             return sites;
         }
 
+        public List<PdmsScopeItem> GetAvailableSitesAndZones()
+        {
+            var items = new List<PdmsScopeItem>();
+            try
+            {
+                string outPath = Path.Combine(Path.GetTempPath(), "vfr_ps_sites_zones.txt");
+                string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_sites_zones.mac");
+                if (File.Exists(outPath)) File.Delete(outPath);
+                string pmlOut = outPath.Replace("\\", "/");
+
+                var sb = new StringBuilder();
+                sb.AppendLine("ONERROR CONTINUE");
+                sb.AppendLine("!saved = !!CE");
+                sb.AppendLine("!arr = object ARRAY()");
+                sb.AppendLine("VAR !sList COLLECT ALL SITE");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("  !sList = object ARRAY()");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendLine("DO !s VALUES !sList");
+                sb.AppendLine("  !sd = !s.dbref()");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    SKIP");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !sn = ''");
+                sb.AppendLine("  !sn = !sd.name");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    SKIP");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  IF (!sn.length() LE 1) THEN");
+                sb.AppendLine("    SKIP");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("  !arr.append('SITE~' + !sn + '~' + !sn)");
+                sb.AppendLine("  $!sd");
+                sb.AppendLine("  VAR !zList COLLECT ALL ZONE FOR CE");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    !zList = object ARRAY()");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  DO !z VALUES !zList");
+                sb.AppendLine("    !zd = !z.dbref()");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      SKIP");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    !zn = ''");
+                sb.AppendLine("    !zn = !zd.name");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      SKIP");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("    IF (!zn.length() GT 1 AND !zn.substring(1, 1) EQ '/') THEN");
+                sb.AppendLine("      !arr.append('ZONE~' + !sn + '~' + !zn)");
+                sb.AppendLine("    ENDIF");
+                sb.AppendLine("  ENDDO");
+                sb.AppendLine("ENDDO");
+                sb.AppendLine("$!saved");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendFormat("!f = object FILE('{0}')\r\n", pmlOut);
+                sb.AppendLine("!f.writefile('OVERWRITE', !arr)");
+
+                _isInternalBusy = true;
+                try
+                {
+                    File.WriteAllText(macPath, sb.ToString(), Encoding.ASCII);
+                    RunMacroFile(macPath);
+                }
+                finally
+                {
+                    _isInternalBusy = false;
+                }
+
+                if (File.Exists(outPath))
+                {
+                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (string raw in File.ReadAllLines(outPath))
+                    {
+                        string t = raw.Trim();
+                        if (string.IsNullOrEmpty(t)) continue;
+                        string[] tk = t.Split('~');
+                        if (tk.Length < 3) continue;
+                        string kind = tk[0].Trim().ToUpperInvariant();
+                        string siteNm = tk[1].Trim();
+                        string elNm = tk[2].Trim();
+                        if (!elNm.StartsWith("/")) continue;
+                        string dedup = kind + "|" + elNm;
+                        if (seen.Contains(dedup)) continue;
+                        seen.Add(dedup);
+
+                        items.Add(new PdmsScopeItem
+                        {
+                            Kind = kind,
+                            SiteName = siteNm,
+                            PdmsExpr = elNm,
+                            DisplayText = kind == "ZONE"
+                                ? ("    [ZONE] " + elNm)
+                                : ("[SITE] " + elNm)
+                        });
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            if (items.Count == 0)
+            {
+                foreach (string s in GetAvailablePipingSites())
+                {
+                    items.Add(new PdmsScopeItem
+                    {
+                        Kind = "SITE",
+                        SiteName = s,
+                        PdmsExpr = s,
+                        DisplayText = "[SITE] " + s
+                    });
+                }
+            }
+
+            return items;
+        }
+
         public string GetActiveCeScopeExpression(out string displayLabel)
         {
             displayLabel = "";
@@ -1855,8 +1974,15 @@ namespace VfrPipeSupport.Aveva
                 }
 
                 string schemaLabel = options.UseIfc4 ? "IFC4 Reference View" : "IFC2x3 Coordination View 2.0";
+                string coordSummary = options.CoordinateMode == IfcCoordinateMode.PdmsWorldOriginal
+                    ? "مختصات اصلی PDMS World (بدون جابه‌جایی)"
+                    : string.Format(CultureInfo.InvariantCulture,
+                        "تبدیل به Revit (0,0) — مبدا PDMS: E={0:0.#}, N={1:0.#}, EL={2:0.#}mm -> تراز پایه رویت: {3:0.#}mm (زاویه {4:0.##}°)",
+                        stats.AppliedOriginEMm, stats.AppliedOriginNMm, stats.AppliedOriginZMm,
+                        stats.TargetRevitBaseElMm, stats.PlanRotationDeg);
                 statusMessage = string.Format(
                     "مدل سه‌بعدی استاندارد {0} خطوط لوله با موفقیت تولید شد:\r\n" +
+                    "• مختصات و تراز: {7}\r\n" +
                     "• تعداد خطوط لوله (IfcSystem): {1} لاین\r\n" +
                     "• تعداد المان‌های BIM (لوله، زانویی، فلنج، سه‌راهی، شیرآلات): {2} المان\r\n" +
                     "• احجام تحلیلی دقیق (Analytical Cylinders/Boxes): {3} عدد\r\n" +
@@ -1869,7 +1995,8 @@ namespace VfrPipeSupport.Aveva
                     stats.AnalyticalSolids,
                     stats.BrepSolids,
                     stats.OutputFiles.Count,
-                    options.SeparateFilePerLine ? (Path.GetDirectoryName(targetIfcPath) ?? targetIfcPath) : targetIfcPath);
+                    options.SeparateFilePerLine ? (Path.GetDirectoryName(targetIfcPath) ?? targetIfcPath) : targetIfcPath,
+                    coordSummary);
                 return true;
             }
             catch (Exception ex)

@@ -44,12 +44,30 @@ namespace VfrPipeSupport.UI
     }
 
     /// <summary>
+    /// Represents a selectable PDMS / E3D hierarchy scope entry (All MDB, Active CE, SITE, or ZONE)
+    /// for Line Class Coloring, RVM/NWD Export, and 3D BIM IFC Export.
+    /// </summary>
+    public sealed class PdmsScopeItem
+    {
+        public string Kind { get; set; }         // "ALL", "CE", "SITE", "ZONE"
+        public string SiteName { get; set; }     // Owning SITE name (for ZONE items)
+        public string PdmsExpr { get; set; }     // "" for ALL, "/SITE-NAME", "/ZONE-NAME", or "=dbref"
+        public string DisplayText { get; set; }
+
+        public override string ToString()
+        {
+            return DisplayText ?? PdmsExpr ?? "";
+        }
+    }
+
+    /// <summary>
     /// Optional interface implemented by AVEVA PDMS 12.1 SP4 &amp; AVEVA E3D bridges to color pipes by Line Class (PSPEC),
     /// export colored RVM / NWD models for Navisworks, and export 3D BIM Piping .IFC models.
     /// </summary>
     public interface INwdLineClassHost
     {
         List<string> GetAvailablePipingSites();
+        List<PdmsScopeItem> GetAvailableSitesAndZones();
         string GetActiveCeScopeExpression(out string displayLabel);
         List<VfrPipeSupport.Core.Engine.ScannedPipeLineClassItem> ScanPipingLineClasses(string siteScope, out string statusMessage);
         bool ApplyLineClassColorsIn3DView(

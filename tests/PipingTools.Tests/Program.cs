@@ -623,6 +623,100 @@ namespace PipingTools.Tests
                     $"Real PDMS Plant RVM -> 3D Piping IFC verified ({realIfcStats.ExportedPipes} lines, {realIfcStats.ExportedElements} BIM elements, {realIfcStats.ExportedSolids} 3D solids)");
                 try { System.IO.File.Delete(tmpRealRvm); System.IO.File.Delete(tmpRealIfc); } catch { }
             }
+
+            // 8. Verify PDMS IFC Export -> Revit (0,0) Coordinate Transform, Custom Elevation & Plant Datum Metadata
+            {
+                string synthRvm2 = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "verify_revit_zero_origin.rvm");
+                string synthIfcZero = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "verify_revit_zero_origin.ifc");
+                BuildSyntheticPdmsRvmFile(synthRvm2); // synthetic pipes sit at PDMS World (E=10000mm, N=20000mm, U=5000mm)
+                var zeroOpts = new VfrPipeSupport.Core.Engine.PdmsIfcExportOptions
+                {
+                    CoordinateMode = VfrPipeSupport.Core.Engine.IfcCoordinateMode.RevitAutoCenterZero,
+                    UseCustomPlantDatumEl = false,
+                    TargetRevitBaseElMm = 3000.0,
+                    PlanRotationDeg = 0.0
+                };
+                var zeroPipes = new List<VfrPipeSupport.Core.Engine.ScannedPipeLineClassItem>
+                {
+                    new VfrPipeSupport.Core.Engine.ScannedPipeLineClassItem { PipeName = "/10\"-BA-005-45-A1K-N", RawPspec = "/A1K", LineClass = "A1K" },
+                    new VfrPipeSupport.Core.Engine.ScannedPipeLineClassItem { PipeName = "/6\"-CWS-101-A1P-N", RawPspec = "/A1P", LineClass = "A1P" }
+                };
+                var zeroColors = new Dictionary<string, VfrPipeSupport.Core.Engine.LineClassRgb>(StringComparer.OrdinalIgnoreCase);
+                VfrPipeSupport.Core.Engine.LineClassColorManager.AssignDistinctColorsForClasses(new[] { "A1K", "A1P" }, zeroColors);
+                var zeroStats = VfrPipeSupport.Core.Engine.PdmsRvmIfcEngine.ConvertRvmToIfcFile(
+                    synthRvm2, synthIfcZero, zeroPipes, zeroColors, zeroOpts);
+                string zeroIfcTxt = System.IO.File.ReadAllText(synthIfcZero);
+                Assert(Math.Abs(zeroStats.AppliedOriginEMm - 10000.0) < 600.0 && Math.Abs(zeroStats.AppliedOriginNMm - 20000.0) < 600.0,
+                    $"PDMS IFC Auto-Center shifts huge PDMS world coords (10000,20000) cleanly to Revit (0,0) (origin={zeroStats.AppliedOriginEMm:0},{zeroStats.AppliedOriginNMm:0})");
+                Assert(Math.Abs(zeroStats.TransformedMinXMm + zeroStats.TransformedMaxXMm) < 5.0 &&
+                       Math.Abs(zeroStats.TransformedMinYMm + zeroStats.TransformedMaxYMm) < 5.0,
+                    "PDMS IFC Auto-Center places transformed piping symmetric around Revit Internal Origin (0,0)");
+                Assert(Math.Abs(zeroStats.TransformedMinZMm - 3000.0) < 5.0,
+                    $"PDMS IFC places lowest pipe cleanly onto user's custom Revit Base Elevation 3000mm (actual={zeroStats.TransformedMinZMm:0.#}mm)");
+                Assert(zeroIfcTxt.Contains("PDMS_OriginShift_E_mm") && zeroIfcTxt.Contains("Revit_TargetBase_EL_mm") && zeroIfcTxt.Contains("BOP:"),
+                    "PDMS IFC embeds Revit datum shift Pset & BOP elevation metadata for Revit Piping Plan Auto-Tagging");
+                try { System.IO.File.Delete(synthRvm2); System.IO.File.Delete(synthIfcZero); } catch { }
+            }
+
+            // 9. Verify Revit IFC Piping Plan Algorithm (Metadata Parsing, Elevation Clustering, Collision-Free Plan Tagging, Auto-Sections & Section Tagging)
+            {
+                PipingIso.Core.PipingPlan.RevitIfcPipingPlanAlgorithm.ParseIfcElementMetadata(
+                    "TUBE of /6\"-P-1001-A1O/B1",
+                    "Line: /6\"-P-1001-A1O | Class: A1O | OD: 168.3mm | BOP: +4.250m | PDMS_EL: +104.250m",
+                    "/6\"-P-1001-A1O", "", "", "", "Pipe", 0.0,
+                    out string pLine, out string pCls, out string pCat, out string pNps, out double pOd);
+                Assert(pLine == "6\"-P-1001-A1O" && pCls == "A1O" && pCat == "TUBE" && pNps == "6\"" && Math.Abs(pOd - 168.3) < 0.2,
+                    "RevitIfcPipingPlanAlgorithm parses Line, Class, Category, NPS & OD from PDMS IFC metadata");
+
+                // Multi-tier East-West Pipe Rack: Tier 1 at EL+0.8m & Tier 2 at EL+5.2m (6 parallel pipes)
+                var rackRuns = new List<PipingIso.Core.PipingPlan.IfcPipeRunDescriptor>
+                {
+                    new PipingIso.Core.PipingPlan.IfcPipeRunDescriptor { ElementIdValue = 1, LineName = "8\"-P-1001-A1O", LineClass = "A1O", ComponentCategory = "TUBE", OuterDiameterMm = 219.1, StartMm = new PipingIso.Core.PipingPlan.IfcVec3Mm(-10000, 0, 900), EndMm = new PipingIso.Core.PipingPlan.IfcVec3Mm(10000, 0, 900) },
+                    new PipingIso.Core.PipingPlan.IfcPipeRunDescriptor { ElementIdValue = 2, LineName = "6\"-P-1002-A1O", LineClass = "A1O", ComponentCategory = "TUBE", OuterDiameterMm = 168.3, StartMm = new PipingIso.Core.PipingPlan.IfcVec3Mm(-10000, 450, 875), EndMm = new PipingIso.Core.PipingPlan.IfcVec3Mm(10000, 450, 875) },
+                    new PipingIso.Core.PipingPlan.IfcPipeRunDescriptor { ElementIdValue = 3, LineName = "4\"-P-1003-B1F", LineClass = "B1F", ComponentCategory = "TUBE", OuterDiameterMm = 114.3, StartMm = new PipingIso.Core.PipingPlan.IfcVec3Mm(-10000, 850, 850), EndMm = new PipingIso.Core.PipingPlan.IfcVec3Mm(10000, 850, 850) },
+                    new PipingIso.Core.PipingPlan.IfcPipeRunDescriptor { ElementIdValue = 4, LineName = "10\"-CW-2001-A1P", LineClass = "A1P", ComponentCategory = "TUBE", OuterDiameterMm = 273.0, StartMm = new PipingIso.Core.PipingPlan.IfcVec3Mm(-10000, 0, 5300), EndMm = new PipingIso.Core.PipingPlan.IfcVec3Mm(10000, 0, 5300) },
+                    new PipingIso.Core.PipingPlan.IfcPipeRunDescriptor { ElementIdValue = 5, LineName = "8\"-CW-2002-A1P", LineClass = "A1P", ComponentCategory = "TUBE", OuterDiameterMm = 219.1, StartMm = new PipingIso.Core.PipingPlan.IfcVec3Mm(-10000, 500, 5275), EndMm = new PipingIso.Core.PipingPlan.IfcVec3Mm(10000, 500, 5275) },
+                    // Duplicate shorter segment on same line 8"-P-1001-A1O (must deduplicate cleanly in Plan!)
+                    new PipingIso.Core.PipingPlan.IfcPipeRunDescriptor { ElementIdValue = 6, LineName = "8\"-P-1001-A1O", LineClass = "A1O", ComponentCategory = "ELBOW", OuterDiameterMm = 219.1, StartMm = new PipingIso.Core.PipingPlan.IfcVec3Mm(0, 0, 900), EndMm = new PipingIso.Core.PipingPlan.IfcVec3Mm(300, 0, 900) }
+                };
+
+                var tiers = PipingIso.Core.PipingPlan.RevitIfcPipingPlanAlgorithm.DetectElevationTiersMm(rackRuns, 2000.0);
+                Assert(tiers.Count == 2 && Math.Abs(tiers[0].ElevationMm) < 600.0 && tiers[1].ElevationMm >= 4500.0,
+                    $"DetectElevationTiersMm clusters 2-tier pipe rack cleanly into {tiers.Count} Piping Plan levels (EL={tiers[0].ElevationMm:0}mm, EL={tiers[1].ElevationMm:0}mm)");
+
+                var planOpts = new PipingIso.Core.PipingPlan.IfcPipingPlanOptions
+                {
+                    ViewScale = 50,
+                    ShowPlantDatumElevation = true,
+                    PlantDatumOffsetMm = 100000.0,
+                    AutoSectionCount = 2,
+                    SectionMode = PipingIso.Core.PipingPlan.IfcAutoSectionMode.PerpendicularToPipeRack
+                };
+                var tier1Tags = PipingIso.Core.PipingPlan.RevitIfcPipingPlanAlgorithm.ComputePlanTagLayout(rackRuns, -500, 3000, planOpts);
+                Assert(tier1Tags.Count == 3 && tier1Tags.All(t => t.TagText.Contains("BOP EL+100.")),
+                    $"ComputePlanTagLayout deduplicates segments (3 unique lines) and formats Plant Datum BOP elevation cleanly ({tier1Tags[0].TagText.Replace('\n', ' ')})");
+
+                bool planOverlap = false;
+                for (int i = 0; i < tier1Tags.Count; i++)
+                    for (int j = i + 1; j < tier1Tags.Count; j++)
+                        if (Math.Abs(tier1Tags[i].HeadXMm - tier1Tags[j].HeadXMm) < 350 && Math.Abs(tier1Tags[i].HeadYMm - tier1Tags[j].HeadYMm) < 180)
+                            planOverlap = true;
+                Assert(!planOverlap, "ComputePlanTagLayout places all parallel rack pipe tags with ZERO head overlaps");
+
+                var autoSecs = PipingIso.Core.PipingPlan.RevitIfcPipingPlanAlgorithm.ComputeAutoSectionSpecs(rackRuns, planOpts, out double rackDeg);
+                Assert(autoSecs.Count == 2 && Math.Abs(rackDeg) < 0.5 && autoSecs[0].SectionName == "PP-SEC-A-A" && autoSecs[1].SectionName == "PP-SEC-B-B",
+                    $"ComputeAutoSectionSpecs detects E-W pipe rack ({rackDeg:0.#}°) and generates 2 perpendicular cross-sections (PP-SEC-A-A & PP-SEC-B-B)");
+                // Verify strict right-handed Revit Transform: BasisX x BasisY == BasisZ
+                var bx = autoSecs[0].BasisX; var by = autoSecs[0].BasisY; var bz = autoSecs[0].BasisZ;
+                double cx = bx.Y * by.Z - bx.Z * by.Y;
+                double cy = bx.Z * by.X - bx.X * by.Z;
+                double cz = bx.X * by.Y - bx.Y * by.X;
+                Assert(Math.Abs(cx - bz.X) < 1e-6 && Math.Abs(cy - bz.Y) < 1e-6 && Math.Abs(cz - bz.Z) < 1e-6,
+                    "Auto-generated Revit ViewSection Transform is strictly orthonormal & right-handed (det = +1)");
+
+                var secTags = PipingIso.Core.PipingPlan.RevitIfcPipingPlanAlgorithm.ComputeSectionTagLayout(rackRuns, autoSecs[0], planOpts);
+                Assert(secTags.Count == 5, $"ComputeSectionTagLayout tags all 5 unique pipes across both tiers inside PP-SEC-A-A (actual={secTags.Count})");
+            }
         }
 
         private static void BuildSyntheticPdmsRvmFile(string path)

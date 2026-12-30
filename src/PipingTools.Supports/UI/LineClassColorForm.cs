@@ -429,32 +429,39 @@ namespace VfrPipeSupport.UI
 
                 var lblScope = new Label
                 {
-                    Text = "محدوده SITE:",
+                    Text = "محدوده (SITE / ZONE):",
                     AutoSize = true,
-                    Location = new Point(14, 13),
+                    Location = new Point(12, 13),
                     ForeColor = VfrBrandingBar.SlateMid,
-                    Font = new Font("Segoe UI", 8.8F, FontStyle.Bold)
+                    Font = new Font("Segoe UI", 8.6F, FontStyle.Bold)
                 };
                 _cmbScope = new ComboBox
                 {
-                    Location = new Point(108, 10),
-                    Width = 265,
+                    Location = new Point(142, 10),
+                    Width = 285,
+                    DropDownWidth = 460,
                     DropDownStyle = ComboBoxStyle.DropDownList,
-                    Font = new Font("Segoe UI", 9F)
+                    Font = new Font("Segoe UI", 8.8F)
                 };
-                _cmbScope.Items.Add("(All Piping Sites in MDB)");
-                foreach (string s in _avevaHost.GetAvailablePipingSites())
+                _cmbScope.Items.Add(new PdmsScopeItem { Kind = "ALL", PdmsExpr = "", DisplayText = "(All Piping Sites in MDB)" });
+                string ceLbl;
+                string ceExpr = _avevaHost.GetActiveCeScopeExpression(out ceLbl);
+                if (!string.IsNullOrEmpty(ceExpr))
                 {
-                    if (!string.IsNullOrEmpty(s) && !_cmbScope.Items.Contains(s))
-                        _cmbScope.Items.Add(s);
+                    _cmbScope.Items.Add(new PdmsScopeItem { Kind = "CE", PdmsExpr = ceExpr, DisplayText = "[CE] " + ceLbl });
+                }
+                foreach (var scItem in _avevaHost.GetAvailableSitesAndZones())
+                {
+                    _cmbScope.Items.Add(scItem);
                 }
                 _cmbScope.SelectedIndex = 0;
+                _cmbScope.SelectedIndexChanged += (s, e) => ScanFromAvevaHost();
 
                 var btnScan = new Button
                 {
-                    Text = "↻ اسکن کلاس خطوط از PDMS",
-                    Location = new Point(382, 8),
-                    Width = 188,
+                    Text = "↻ اسکن کلاس خطوط",
+                    Location = new Point(435, 8),
+                    Width = 158,
                     Height = 29
                 };
                 VfrBrandingBar.StyleModernButton(btnScan, VfrBrandingBar.AccentBlue, Color.White, true);
@@ -463,8 +470,8 @@ namespace VfrPipeSupport.UI
                 var btnAutoDistinct = new Button
                 {
                     Text = "● رنگ‌های متمایز خودکار",
-                    Location = new Point(578, 8),
-                    Width = 172,
+                    Location = new Point(600, 8),
+                    Width = 166,
                     Height = 29
                 };
                 VfrBrandingBar.StyleModernButton(btnAutoDistinct, VfrBrandingBar.AccentPurple, Color.White, true);
@@ -734,10 +741,20 @@ namespace VfrPipeSupport.UI
             Controls.Add(header);
         }
 
+        private string GetSelectedScopeExpression()
+        {
+            if (_cmbScope == null || _cmbScope.SelectedIndex <= 0)
+                return "";
+            var item = _cmbScope.SelectedItem as PdmsScopeItem;
+            if (item != null)
+                return item.PdmsExpr ?? "";
+            return _cmbScope.SelectedItem.ToString();
+        }
+
         private void ScanFromAvevaHost()
         {
             if (_avevaHost == null) return;
-            string scope = (_cmbScope != null && _cmbScope.SelectedIndex > 0) ? _cmbScope.SelectedItem.ToString() : "";
+            string scope = GetSelectedScopeExpression();
             string msg;
             Cursor = Cursors.WaitCursor;
             try
@@ -970,7 +987,7 @@ namespace VfrPipeSupport.UI
             LineClassColorManager.SaveColors(_colorMap);
             if (_scannedAvevaPipes.Count == 0) ScanFromAvevaHost();
 
-            string scope = (_cmbScope != null && _cmbScope.SelectedIndex > 0) ? _cmbScope.SelectedItem.ToString() : "";
+            string scope = GetSelectedScopeExpression();
             using (var sfd = new SaveFileDialog())
             {
                 sfd.Title = "خروجی مدل سه‌بعدی رنگی بر اساس کلاس خط برای Navisworks (RVM / NWD)";

@@ -7,6 +7,18 @@ using System.Text;
 
 namespace VfrPipeSupport.Core.Engine
 {
+    public enum IfcCoordinateMode
+    {
+        /// <summary>Automatically shifts the plan bounding-box center (E, N) to Revit (0, 0) and elevation to TargetRevitBaseElMm.</summary>
+        RevitAutoCenterZero = 0,
+        /// <summary>Automatically shifts the plan South-West minimum corner (minE, minN) to Revit (0, 0) and elevation to TargetRevitBaseElMm.</summary>
+        RevitAutoMinCornerZero = 1,
+        /// <summary>Uses explicit user PDMS Reference Point (RefOriginEMm, RefOriginNMm, PlantBaseDatumElMm) mapped to Revit (0, 0, TargetRevitBaseElMm).</summary>
+        RevitCustomOrigin = 2,
+        /// <summary>Preserves raw PDMS World coordinates without any translation or rotation.</summary>
+        PdmsWorldOriginal = 3
+    }
+
     public sealed class PdmsIfcExportOptions
     {
         public bool UseIfc4 { get; set; }
@@ -21,6 +33,21 @@ namespace VfrPipeSupport.Core.Engine
         /// <summary>Optional filter set of PDMS pipe names (if null or empty, exports all pipes in the RVM).</summary>
         public HashSet<string> SelectedPipeNames { get; set; }
 
+        // --- Revit (0,0) Coordinate & Elevation Alignment ---
+        public IfcCoordinateMode CoordinateMode { get; set; }
+        /// <summary>Manual PDMS reference Easting (mm) mapped to Revit X=0 when CoordinateMode == RevitCustomOrigin.</summary>
+        public double RefOriginEMm { get; set; }
+        /// <summary>Manual PDMS reference Northing (mm) mapped to Revit Y=0 when CoordinateMode == RevitCustomOrigin.</summary>
+        public double RefOriginNMm { get; set; }
+        /// <summary>When true, PlantBaseDatumElMm (e.g. 100000mm for EL+100.000m) maps to TargetRevitBaseElMm. When false, lowest pipe BOP maps to TargetRevitBaseElMm.</summary>
+        public bool UseCustomPlantDatumEl { get; set; }
+        /// <summary>PDMS Plant Base Datum Elevation in mm (e.g. 100000 mm = EL+100.000m).</summary>
+        public double PlantBaseDatumElMm { get; set; }
+        /// <summary>Target Revit Base Elevation in mm (default 0 mm = Revit Level 0.000).</summary>
+        public double TargetRevitBaseElMm { get; set; }
+        /// <summary>Optional plan rotation around Z axis in degrees (CCW positive) for Project North alignment.</summary>
+        public double PlanRotationDeg { get; set; }
+
         public PdmsIfcExportOptions()
         {
             UseIfc4 = false;
@@ -31,6 +58,13 @@ namespace VfrPipeSupport.Core.Engine
             ProjectName = "PDMS Piping BIM Model";
             AuthorEmail = LineClassColorManager.DeveloperEmail;
             OrganizationName = "Vista Faraz Bam Co.";
+            CoordinateMode = IfcCoordinateMode.RevitAutoCenterZero;
+            RefOriginEMm = 0.0;
+            RefOriginNMm = 0.0;
+            UseCustomPlantDatumEl = false;
+            PlantBaseDatumElMm = 100000.0;
+            TargetRevitBaseElMm = 0.0;
+            PlanRotationDeg = 0.0;
         }
     }
 
@@ -49,6 +83,17 @@ namespace VfrPipeSupport.Core.Engine
         public int ExportedSolids { get; set; }
         public int AnalyticalSolids { get; set; }
         public int BrepSolids { get; set; }
+        public double AppliedOriginEMm { get; set; }
+        public double AppliedOriginNMm { get; set; }
+        public double AppliedOriginZMm { get; set; }
+        public double TargetRevitBaseElMm { get; set; }
+        public double PlanRotationDeg { get; set; }
+        public double TransformedMinXMm { get; set; }
+        public double TransformedMinYMm { get; set; }
+        public double TransformedMinZMm { get; set; }
+        public double TransformedMaxXMm { get; set; }
+        public double TransformedMaxYMm { get; set; }
+        public double TransformedMaxZMm { get; set; }
         public List<string> OutputFiles { get; private set; }
 
         public PdmsIfcExportStats()
@@ -331,10 +376,227 @@ namespace VfrPipeSupport.Core.Engine
             }
         }
 
+        private struct IfcCoordTransform
+        {
+            public double OriginEMm;
+            public double OriginNMm;
+            public double OriginZMm;
+            public double TargetBaseElMm;
+            public double RotationDeg;
+            public double CosA;
+            public double SinA;
+            public bool IsIdentity;
+
+            public static IfcCoordTransform Identity()
+            {
+                return new IfcCoordTransform { CosA = 1.0, SinA = 0.0, IsIdentity = true };
+            }
+
+            public Vec3D ApplyPoint(Vec3D p)
+            {
+                if (IsIdentity) return p;
+                double dx = p.X - OriginEMm;
+                double dy = p.Y - OriginNMm;
+                double rx = dx * CosA - dy * SinA;
+                double ry = dx * SinA + dy * CosA;
+                double rz = (p.Z - OriginZMm) + TargetBaseElMm;
+                return new Vec3D(rx, ry, rz);
+            }
+
+            public Vec3D ApplyDirection(Vec3D d)
+            {
+                if (IsIdentity) return d;
+                return new Vec3D(d.X * CosA - d.Y * SinA, d.X * SinA + d.Y * CosA, d.Z).Normalize();
+            }
+        }
+
+        private static IfcCoordTransform ComputeIfcCoordinateTransform(
+            List<ExtractedPipingElement> allElements,
+            PdmsIfcExportOptions options,
+            PdmsIfcExportStats stats)
+        {
+            if (options == null || options.CoordinateMode == IfcCoordinateMode.PdmsWorldOriginal)
+            {
+                stats.AppliedOriginEMm = 0.0;
+                stats.AppliedOriginNMm = 0.0;
+                stats.AppliedOriginZMm = 0.0;
+                stats.TargetRevitBaseElMm = 0.0;
+                stats.PlanRotationDeg = 0.0;
+                return IfcCoordTransform.Identity();
+            }
+
+            double minE = double.MaxValue, minN = double.MaxValue, minU = double.MaxValue;
+            double maxE = double.MinValue, maxN = double.MinValue, maxU = double.MinValue;
+            bool hasAny = false;
+
+            foreach (var el in allElements)
+            {
+                if (el == null || el.Primitives == null) continue;
+                foreach (var prim in el.Primitives)
+                {
+                    Vec3D pMin, pMax;
+                    if (TryEstimatePrimitiveWorldBoundsMm(prim, out pMin, out pMax))
+                    {
+                        if (pMin.X < minE) minE = pMin.X;
+                        if (pMin.Y < minN) minN = pMin.Y;
+                        if (pMin.Z < minU) minU = pMin.Z;
+                        if (pMax.X > maxE) maxE = pMax.X;
+                        if (pMax.Y > maxN) maxN = pMax.Y;
+                        if (pMax.Z > maxU) maxU = pMax.Z;
+                        hasAny = true;
+                    }
+                }
+            }
+
+            double origE = 0.0;
+            double origN = 0.0;
+            double origZ = 0.0;
+
+            if (options.CoordinateMode == IfcCoordinateMode.RevitCustomOrigin)
+            {
+                origE = options.RefOriginEMm;
+                origN = options.RefOriginNMm;
+                origZ = options.UseCustomPlantDatumEl ? options.PlantBaseDatumElMm : (hasAny ? Math.Round(minU, 1) : 0.0);
+            }
+            else if (options.CoordinateMode == IfcCoordinateMode.RevitAutoMinCornerZero && hasAny)
+            {
+                origE = Math.Round(minE, 1);
+                origN = Math.Round(minN, 1);
+                origZ = options.UseCustomPlantDatumEl ? options.PlantBaseDatumElMm : Math.Round(minU, 1);
+            }
+            else if (hasAny)
+            {
+                // RevitAutoCenterZero: center plan (E, N) cleanly onto Revit Internal Origin (0, 0)
+                origE = Math.Round(0.5 * (minE + maxE), 1);
+                origN = Math.Round(0.5 * (minN + maxN), 1);
+                origZ = options.UseCustomPlantDatumEl ? options.PlantBaseDatumElMm : Math.Round(minU, 1);
+            }
+
+            double rad = options.PlanRotationDeg * Math.PI / 180.0;
+            var xf = new IfcCoordTransform
+            {
+                OriginEMm = origE,
+                OriginNMm = origN,
+                OriginZMm = origZ,
+                TargetBaseElMm = options.TargetRevitBaseElMm,
+                RotationDeg = options.PlanRotationDeg,
+                CosA = Math.Cos(rad),
+                SinA = Math.Sin(rad),
+                IsIdentity = false
+            };
+
+            stats.AppliedOriginEMm = origE;
+            stats.AppliedOriginNMm = origN;
+            stats.AppliedOriginZMm = origZ;
+            stats.TargetRevitBaseElMm = options.TargetRevitBaseElMm;
+            stats.PlanRotationDeg = options.PlanRotationDeg;
+
+            if (hasAny)
+            {
+                var corners = new[]
+                {
+                    xf.ApplyPoint(new Vec3D(minE, minN, minU)),
+                    xf.ApplyPoint(new Vec3D(maxE, minN, minU)),
+                    xf.ApplyPoint(new Vec3D(minE, maxN, minU)),
+                    xf.ApplyPoint(new Vec3D(maxE, maxN, maxU))
+                };
+                double txMin = double.MaxValue, tyMin = double.MaxValue, tzMin = double.MaxValue;
+                double txMax = double.MinValue, tyMax = double.MinValue, tzMax = double.MinValue;
+                foreach (var c in corners)
+                {
+                    if (c.X < txMin) txMin = c.X;
+                    if (c.Y < tyMin) tyMin = c.Y;
+                    if (c.Z < tzMin) tzMin = c.Z;
+                    if (c.X > txMax) txMax = c.X;
+                    if (c.Y > tyMax) tyMax = c.Y;
+                    if (c.Z > tzMax) tzMax = c.Z;
+                }
+                stats.TransformedMinXMm = Math.Round(txMin, 1);
+                stats.TransformedMinYMm = Math.Round(tyMin, 1);
+                stats.TransformedMinZMm = Math.Round(tzMin, 1);
+                stats.TransformedMaxXMm = Math.Round(txMax, 1);
+                stats.TransformedMaxYMm = Math.Round(tyMax, 1);
+                stats.TransformedMaxZMm = Math.Round(tzMax, 1);
+            }
+
+            return xf;
+        }
+
+        private static bool TryEstimatePrimitiveWorldBoundsMm(RvmPrimData p, out Vec3D bMin, out Vec3D bMax)
+        {
+            bMin = new Vec3D(double.MaxValue, double.MaxValue, double.MaxValue);
+            bMax = new Vec3D(double.MinValue, double.MinValue, double.MinValue);
+            if (p == null) return false;
+
+            if (p.Kind == 11 && p.FacetPolygons != null && p.FacetPolygons.Count > 0)
+            {
+                bool found = false;
+                foreach (var poly in p.FacetPolygons)
+                {
+                    if (poly == null) continue;
+                    foreach (var v in poly)
+                    {
+                        ExpandBounds(ref bMin, ref bMax, v);
+                        found = true;
+                    }
+                }
+                return found;
+            }
+
+            Vec3D ctr = TransformToWorldMm(p.Mat, 0.0, 0.0, 0.0);
+            Vec3D axX, axZ;
+            double scale;
+            ExtractWorldAxes(p.Mat, out axX, out axZ, out scale);
+
+            if (p.Kind == 8 && p.Params != null && p.Params.Length >= 2)
+            {
+                double r = Math.Abs(p.Params[0]) * scale;
+                double halfH = 0.5 * Math.Abs(p.Params[1]);
+                Vec3D p0 = TransformToWorldMm(p.Mat, 0.0, 0.0, -halfH);
+                Vec3D p1 = TransformToWorldMm(p.Mat, 0.0, 0.0, halfH);
+                ExpandBoundsWithRadius(ref bMin, ref bMax, p0, r);
+                ExpandBoundsWithRadius(ref bMin, ref bMax, p1, r);
+                return true;
+            }
+            if (p.Kind == 2 && p.Params != null && p.Params.Length >= 3)
+            {
+                double hx = 0.5 * Math.Abs(p.Params[0]);
+                double hy = 0.5 * Math.Abs(p.Params[1]);
+                double hz = 0.5 * Math.Abs(p.Params[2]);
+                for (int sx = -1; sx <= 1; sx += 2)
+                    for (int sy = -1; sy <= 1; sy += 2)
+                        for (int sz = -1; sz <= 1; sz += 2)
+                            ExpandBounds(ref bMin, ref bMax, TransformToWorldMm(p.Mat, sx * hx, sy * hy, sz * hz));
+                return true;
+            }
+
+            double pad = 50.0;
+            if (p.Params != null && p.Params.Length >= 1)
+                pad = Math.Max(10.0, Math.Min(5000.0, Math.Abs(p.Params[0]) * scale));
+            ExpandBoundsWithRadius(ref bMin, ref bMax, ctr, pad);
+            return true;
+        }
+
+        private static void ExpandBounds(ref Vec3D bMin, ref Vec3D bMax, Vec3D pt)
+        {
+            if (pt.X < bMin.X) bMin.X = pt.X;
+            if (pt.Y < bMin.Y) bMin.Y = pt.Y;
+            if (pt.Z < bMin.Z) bMin.Z = pt.Z;
+            if (pt.X > bMax.X) bMax.X = pt.X;
+            if (pt.Y > bMax.Y) bMax.Y = pt.Y;
+            if (pt.Z > bMax.Z) bMax.Z = pt.Z;
+        }
+
+        private static void ExpandBoundsWithRadius(ref Vec3D bMin, ref Vec3D bMax, Vec3D c, double r)
+        {
+            ExpandBounds(ref bMin, ref bMax, new Vec3D(c.X - r, c.Y - r, c.Z - r));
+            ExpandBounds(ref bMin, ref bMax, new Vec3D(c.X + r, c.Y + r, c.Z + r));
+        }
+
         /// <summary>
         /// Converts an AVEVA PDMS 12.1 SP4 / E3D binary .RVM model + scanned PSPEC metadata into one or more
-        /// rich 3D BIM .IFC files (IFC2x3 Coordination View 2.0 or IFC4) with analytical pipe cylinders,
-        /// curved elbow solids, reducers, valves, full spatial hierarchy, Pset_PdmsPipingCommon, and RGB Line Class colors.
+        /// rich 3D BIM .IFC files (IFC2x3 Coordination View 2.0 or IFC4) with Revit (0,0) coordinate alignment,
+        /// analytical pipe cylinders, curved elbow solids, reducers, valves, full spatial hierarchy, Pset_PdmsPipingCommon, and RGB Line Class colors.
         /// </summary>
         public static PdmsIfcExportStats ConvertRvmToIfcFile(
             string rvmFilePath,
@@ -360,6 +622,9 @@ namespace VfrPipeSupport.Core.Engine
             if (allElements.Count == 0)
                 return stats;
 
+            // Compute ONE unified Revit (0,0) & Datum Elevation transform across ALL elements so multi-file exports stay aligned
+            IfcCoordTransform xform = ComputeIfcCoordinateTransform(allElements, options, stats);
+
             if (options.SeparateFilePerLine)
             {
                 string outDir = Path.GetDirectoryName(targetIfcPath) ?? ".";
@@ -382,7 +647,7 @@ namespace VfrPipeSupport.Core.Engine
                 {
                     string safeFile = SanitizeFileName(kv.Key.TrimStart('/')) + ".ifc";
                     string filePath = Path.Combine(outDir, safeFile);
-                    WriteSingleIfcFile(filePath, kv.Value, classColors, options, stats);
+                    WriteSingleIfcFile(filePath, kv.Value, classColors, options, xform, stats);
                     stats.OutputFiles.Add(filePath);
                 }
             }
@@ -392,7 +657,7 @@ namespace VfrPipeSupport.Core.Engine
                 if (!string.IsNullOrEmpty(outDir) && !Directory.Exists(outDir))
                     Directory.CreateDirectory(outDir);
 
-                WriteSingleIfcFile(targetIfcPath, allElements, classColors, options, stats);
+                WriteSingleIfcFile(targetIfcPath, allElements, classColors, options, xform, stats);
                 stats.OutputFiles.Add(targetIfcPath);
             }
 
@@ -490,10 +755,24 @@ namespace VfrPipeSupport.Core.Engine
                     }
                     else if (depth == 1 && string.IsNullOrEmpty(frame.PipeName))
                     {
-                        frame.ZoneName = string.IsNullOrEmpty(name) ? "/ZONE" : name;
-                        string zu = frame.ZoneName.ToUpperInvariant();
-                        if (zu.Contains("SUPP") || zu.Contains("STRU"))
-                            frame.IsSupportTree = true;
+                        // Support single-ZONE RVM export when pipeToClass was not pre-scanned (pipe name has explicit inch quote e.g. /6"-P-1001)
+                        bool looksLikePipeAtDepth1 = (pipeToClass == null || pipeToClass.Count == 0) &&
+                            !string.IsNullOrEmpty(name) && name.Contains("\"");
+                        if (looksLikePipeAtDepth1)
+                        {
+                            frame.ZoneName = string.IsNullOrEmpty(frame.SiteName) ? "/PIPING-ZONE" : frame.SiteName;
+                            frame.PipeName = name;
+                            frame.LineClass = LineClassColorManager.ExtractLineClass("", name, "");
+                            if (hasPipeFilter && !normFilter.Contains(name))
+                                frame.IsExcluded = true;
+                        }
+                        else
+                        {
+                            frame.ZoneName = string.IsNullOrEmpty(name) ? "/ZONE" : name;
+                            string zu = frame.ZoneName.ToUpperInvariant();
+                            if (zu.Contains("SUPP") || zu.Contains("STRU"))
+                                frame.IsSupportTree = true;
+                        }
                     }
                     else if (depth >= 2 && string.IsNullOrEmpty(frame.PipeName))
                     {
@@ -723,6 +1002,7 @@ namespace VfrPipeSupport.Core.Engine
             List<ExtractedPipingElement> elements,
             IDictionary<string, LineClassRgb> classColors,
             PdmsIfcExportOptions options,
+            IfcCoordTransform xform,
             PdmsIfcExportStats stats)
         {
             int radialSides = options.MeshQuality <= 0 ? 8 : (options.MeshQuality >= 2 ? 18 : 12);
@@ -828,6 +1108,9 @@ namespace VfrPipeSupport.Core.Engine
 
                     var sweptSolidIds = new List<int>();
                     var brepSolidIds = new List<int>();
+                    double elMaxOdMm = 0.0;
+                    double elMinRevitZ = double.MaxValue;
+                    double elMaxRevitZ = double.MinValue;
 
                     foreach (var prim in el.Primitives)
                     {
@@ -841,8 +1124,12 @@ namespace VfrPipeSupport.Core.Engine
                                 Vec3D axX, axZ;
                                 double scale;
                                 ExtractWorldAxes(prim.Mat, out axX, out axZ, out scale);
+                                axX = xform.ApplyDirection(axX);
+                                axZ = xform.ApplyDirection(axZ);
                                 rad *= scale;
                                 h *= scale;
+
+                                if (rad * 2.0 > elMaxOdMm) elMaxOdMm = rad * 2.0;
 
                                 int radKey = (int)Math.Round(rad * 100.0);
                                 int profId;
@@ -853,7 +1140,13 @@ namespace VfrPipeSupport.Core.Engine
                                     circleProfileCache[radKey] = profId;
                                 }
 
-                                Vec3D startPt = TransformToWorldMm(prim.Mat, 0.0, 0.0, -0.5 * prim.Params[1]);
+                                Vec3D startPt = xform.ApplyPoint(TransformToWorldMm(prim.Mat, 0.0, 0.0, -0.5 * prim.Params[1]));
+                                Vec3D endPt = xform.ApplyPoint(TransformToWorldMm(prim.Mat, 0.0, 0.0, 0.5 * prim.Params[1]));
+                                double zLow = Math.Min(startPt.Z, endPt.Z) - rad;
+                                double zHigh = Math.Max(startPt.Z, endPt.Z) + rad;
+                                if (zLow < elMinRevitZ) elMinRevitZ = zLow;
+                                if (zHigh > elMaxRevitZ) elMaxRevitZ = zHigh;
+
                                 int ptId = b.Add(string.Format("IFCCARTESIANPOINT(({0},{1},{2}))",
                                     IfcStepBuilder.F(startPt.X), IfcStepBuilder.F(startPt.Y), IfcStepBuilder.F(startPt.Z)));
                                 int dzId = b.Add(string.Format("IFCDIRECTION(({0},{1},{2}))",
@@ -881,13 +1174,21 @@ namespace VfrPipeSupport.Core.Engine
                                 Vec3D axX, axZ;
                                 double scale;
                                 ExtractWorldAxes(prim.Mat, out axX, out axZ, out scale);
+                                axX = xform.ApplyDirection(axX);
+                                axZ = xform.ApplyDirection(axZ);
                                 xl *= scale;
                                 yl *= scale;
                                 zl *= scale;
 
                                 int profId = b.Add(string.Format("IFCRECTANGLEPROFILEDEF(.AREA.,$,#{0},{1},{2})",
                                     idAxis2D, IfcStepBuilder.F(xl), IfcStepBuilder.F(yl)));
-                                Vec3D startPt = TransformToWorldMm(prim.Mat, 0.0, 0.0, -0.5 * prim.Params[2]);
+                                Vec3D startPt = xform.ApplyPoint(TransformToWorldMm(prim.Mat, 0.0, 0.0, -0.5 * prim.Params[2]));
+                                Vec3D endPt = xform.ApplyPoint(TransformToWorldMm(prim.Mat, 0.0, 0.0, 0.5 * prim.Params[2]));
+                                double zLow = Math.Min(startPt.Z, endPt.Z);
+                                double zHigh = Math.Max(startPt.Z, endPt.Z);
+                                if (zLow < elMinRevitZ) elMinRevitZ = zLow;
+                                if (zHigh > elMaxRevitZ) elMaxRevitZ = zHigh;
+
                                 int ptId = b.Add(string.Format("IFCCARTESIANPOINT(({0},{1},{2}))",
                                     IfcStepBuilder.F(startPt.X), IfcStepBuilder.F(startPt.Y), IfcStepBuilder.F(startPt.Z)));
                                 int dzId = b.Add(string.Format("IFCDIRECTION(({0},{1},{2}))",
@@ -909,7 +1210,20 @@ namespace VfrPipeSupport.Core.Engine
                             List<List<Vec3D>> faces = TessellatePrimitiveToWorldPolygons(prim, radialSides);
                             if (faces != null && faces.Count >= 3)
                             {
-                                int brepId = WriteFacetedBrep(b, faces);
+                                var xFaces = new List<List<Vec3D>>(faces.Count);
+                                foreach (var ring in faces)
+                                {
+                                    var xRing = new List<Vec3D>(ring.Count);
+                                    foreach (var pt in ring)
+                                    {
+                                        Vec3D tp = xform.ApplyPoint(pt);
+                                        if (tp.Z < elMinRevitZ) elMinRevitZ = tp.Z;
+                                        if (tp.Z > elMaxRevitZ) elMaxRevitZ = tp.Z;
+                                        xRing.Add(tp);
+                                    }
+                                    xFaces.Add(xRing);
+                                }
+                                int brepId = WriteFacetedBrep(b, xFaces);
                                 if (brepId > 0)
                                 {
                                     b.Add(string.Format("IFCSTYLEDITEM(#{0},(#{1}),$)", brepId, styleAssignOrSurfId));
@@ -940,7 +1254,14 @@ namespace VfrPipeSupport.Core.Engine
                     elemCounter++;
                     string guid = MakeIfcGuid("EL:" + elemCounter + ":" + el.PipeName + ":" + el.ElementName);
                     string escName = EscapeStepString(el.ElementName);
-                    string escDesc = EscapeStepString("Line: " + el.PipeName + " | Class: " + cls);
+
+                    double bopRevitMm = elMinRevitZ < 1e15 ? elMinRevitZ : 0.0;
+                    double clRevitMm = (elMinRevitZ < 1e15 && elMaxRevitZ > -1e15) ? 0.5 * (elMinRevitZ + elMaxRevitZ) : 0.0;
+                    double bopPdmsMm = xform.IsIdentity ? bopRevitMm : (bopRevitMm - xform.TargetBaseElMm + xform.OriginZMm);
+                    string descRaw = string.Format(CultureInfo.InvariantCulture,
+                        "Line: {0} | Class: {1} | OD: {2:0.#}mm | BOP: {3:+0.000;-0.000;0.000}m | PDMS_EL: {4:+0.000;-0.000;0.000}m",
+                        el.PipeName, cls, elMaxOdMm, bopRevitMm / 1000.0, bopPdmsMm / 1000.0);
+                    string escDesc = EscapeStepString(descRaw);
                     string escType = EscapeStepString(el.ComponentCategory);
                     string escTag = EscapeStepString(el.PipeName);
 
@@ -961,13 +1282,14 @@ namespace VfrPipeSupport.Core.Engine
 
                     stats.ExportedElements++;
 
-                    // Spatial Storey (PDMS ZONE)
+                    // Spatial Storey (PDMS ZONE) placed at TargetRevitBaseElMm so Revit creates the Level cleanly
                     string zKey = string.IsNullOrEmpty(el.ZoneName) ? "/PIPING-ZONE" : el.ZoneName;
                     int storeyId;
                     if (!zoneStoreyIds.TryGetValue(zKey, out storeyId))
                     {
-                        storeyId = b.Add(string.Format("IFCBUILDINGSTOREY('{0}',#{1},'{2}','PDMS Zone',$,#{3},$,$,.ELEMENT.,0.)",
-                            MakeIfcGuid("ZONE:" + zKey), idOwnHist, EscapeStepString(zKey), idWorldPlacement));
+                        storeyId = b.Add(string.Format("IFCBUILDINGSTOREY('{0}',#{1},'{2}','PDMS Zone',$,#{3},$,$,.ELEMENT.,{4})",
+                            MakeIfcGuid("ZONE:" + zKey), idOwnHist, EscapeStepString(zKey), idWorldPlacement,
+                            IfcStepBuilder.F(xform.IsIdentity ? 0.0 : xform.TargetBaseElMm)));
                         zoneStoreyIds[zKey] = storeyId;
                         zoneElements[zKey] = new List<int>();
                     }
@@ -1022,7 +1344,12 @@ namespace VfrPipeSupport.Core.Engine
                         MakeIfcGuid("RELGRP:" + kv.Key), idOwnHist, JoinRefs(kv.Value), sysId));
                 }
 
-                // Emit Pset_PdmsPipingCommon engineering properties
+                // Emit Pset_PdmsPipingCommon engineering properties + Revit Coordinate Datum Metadata
+                int pCoordE = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('PDMS_OriginShift_E_mm',$,IFCREAL({0}),$)", IfcStepBuilder.F(xform.IsIdentity ? 0.0 : xform.OriginEMm)));
+                int pCoordN = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('PDMS_OriginShift_N_mm',$,IFCREAL({0}),$)", IfcStepBuilder.F(xform.IsIdentity ? 0.0 : xform.OriginNMm)));
+                int pCoordZ = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('PDMS_OriginShift_EL_mm',$,IFCREAL({0}),$)", IfcStepBuilder.F(xform.IsIdentity ? 0.0 : xform.OriginZMm)));
+                int pRevitBase = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('Revit_TargetBase_EL_mm',$,IFCREAL({0}),$)", IfcStepBuilder.F(xform.IsIdentity ? 0.0 : xform.TargetBaseElMm)));
+
                 int psetIdx = 0;
                 foreach (var kv in psetGroupElements)
                 {
@@ -1037,8 +1364,8 @@ namespace VfrPipeSupport.Core.Engine
                     int p6 = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('PDMS_Zone',$,IFCLABEL('{0}'),$)", EscapeStepString(meta.ZoneName)));
                     int p7 = b.Add(string.Format("IFCPROPERTYSINGLEVALUE('PDMS_Site',$,IFCLABEL('{0}'),$)", EscapeStepString(meta.SiteName)));
 
-                    int psetId = b.Add(string.Format("IFCPROPERTYSET('{0}',#{1},'Pset_PdmsPipingCommon',$,(#{2},#{3},#{4},#{5},#{6},#{7},#{8}))",
-                        MakeIfcGuid("PSET:" + psetIdx + ":" + kv.Key), idOwnHist, p1, p2, p3, p4, p5, p6, p7));
+                    int psetId = b.Add(string.Format("IFCPROPERTYSET('{0}',#{1},'Pset_PdmsPipingCommon',$,(#{2},#{3},#{4},#{5},#{6},#{7},#{8},#{9},#{10},#{11},#{12}))",
+                        MakeIfcGuid("PSET:" + psetIdx + ":" + kv.Key), idOwnHist, p1, p2, p3, p4, p5, p6, p7, pCoordE, pCoordN, pCoordZ, pRevitBase));
                     b.Add(string.Format(options.UseIfc4
                         ? "IFCRELDEFINESBYPROPERTIES('{0}',#{1},$,$,({2}),#{3})"
                         : "IFCRELDEFINESBYPROPERTIES('{0}',#{1},$,$,({2}),#{3})",
