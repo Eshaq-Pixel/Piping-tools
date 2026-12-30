@@ -78,10 +78,10 @@ namespace VfrEngineeringSuite.Setup
 
             _chkPdmsSupport = new CheckBox
             {
-                Text = "Install Pipe Support Studio (119 Standards + MTO + 3D Piping IFC & Colored RVM/NWD Exporter)",
+                Text = "Install Pipe Support Studio + 3D IFC/NWD Exporter + DRAFT Auto-Tagger (Pipes/Equip/Valves)",
                 Left = 14,
                 Top = 58,
-                Width = 680,
+                Width = 685,
                 Checked = true
             };
             _chkPdmsPlan = new CheckBox
@@ -96,9 +96,9 @@ namespace VfrEngineeringSuite.Setup
             Controls.Add(grpPdms);
             y += 132;
 
-            // Group 3: Optional AVEVA E3D
-            var grpE3d = new GroupBox { Text = "3. AVEVA E3D 2.10 / 3.1 (Optional)", Left = 16, Top = y, Width = 712, Height = 64 };
-            _chkE3d = new CheckBox { Text = "Install E3D Support Plugin:", Left = 14, Top = 25, Width = 185 };
+            // Group 3: Optional AVEVA E3D (Model + Draw Auto-Tagger)
+            var grpE3d = new GroupBox { Text = "3. AVEVA E3D 2.10 / 3.1 (Model Supports + DRAW Auto-Tagger)", Left = 16, Top = y, Width = 712, Height = 64 };
+            _chkE3d = new CheckBox { Text = "Install E3D Model & Draw:", Left = 14, Top = 25, Width = 185 };
             _txtE3dDir = new TextBox { Left = 204, Top = 23, Width = 402 };
             Button btnBrowseE3d = new Button { Text = "Browse...", Left = 614, Top = 21, Width = 82, Height = 26 };
             btnBrowseE3d.Click += (s, e) => BrowseFolder(_txtE3dDir, "Select AVEVA E3D installation folder");

@@ -1,0 +1,21 @@
+-- =========================================================================
+-- AVEVA PDMS 12.1 SP4 DRAFT & AVEVA E3D DRAW Smart Auto-Tagger Launcher
+-- Tags Pipes (PIPE/BRAN), Equipment (EQUI), and Valves (VALV/INST) on active 2D Views
+-- Supported by Vista Faraz Bam Co.
+-- Usage in PDMS DRAFT or E3D DRAW Command Window:
+--   call !!vfrtag()
+-- =========================================================================
+define function !!vfrtag()
+  import 'VfrPipeSupport.Pdms'
+  handle (1000,0)
+  endhandle
+  handle any
+    import 'VfrPipeSupport.E3d'
+    handle (1000,0)
+    endhandle
+  endhandle
+
+  using namespace 'VfrPipeSupport.Aveva'
+  !app = object DraftTagAppLauncher()
+  !app.ShowForm()
+endfunction

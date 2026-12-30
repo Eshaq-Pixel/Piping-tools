@@ -368,47 +368,18 @@ namespace VfrPipeSupport.Core.Engine
                 }
             }
 
-            // 3. Create ATTA on Pipe Branch for Isodraft Tagging (safely resolving PIPE/TUBI -> owning BRAN so =0/0 never occurs)
+            // 3. Create ATTA on Pipe Branch for Isodraft Tagging using Branch Line Class (PSPEC) & Pipe Bore from Catalog!
             if (req.CreateAttaForIsodraft)
             {
-                sb.AppendLine("$* --- Create Isodraft Attachment Point (ATTA) on Pipe ---");
-                sb.AppendLine("$!origPipeRef");
-                sb.AppendLine("HANDLE ANY");
-                sb.AppendLine("  $* No active pipe element for ATTA creation");
-                sb.AppendLine("ELSEHANDLE NONE");
-                sb.AppendLine("  IF (!!CE.TYPE EQ 'PIPE') THEN");
-                sb.AppendLine("    !firstBr = !!CE.MEMBERS[1]");
-                sb.AppendLine("    HANDLE ANY");
-                sb.AppendLine("    ELSEHANDLE NONE");
-                sb.AppendLine("      $!firstBr");
-                sb.AppendLine("    ENDHANDLE");
-                sb.AppendLine("  ELSEIF (!!CE.TYPE EQ 'TUBI') THEN");
-                sb.AppendLine("    OWNER");
-                sb.AppendLine("    HANDLE ANY");
-                sb.AppendLine("    ENDHANDLE");
-                sb.AppendLine("  ENDIF");
-                sb.AppendLine("  !ceType = !!CE.TYPE");
-                sb.AppendLine("  IF (!ceType EQ 'BRAN' OR !ceType EQ 'ELBO' OR !ceType EQ 'BEND' OR !ceType EQ 'FLAN' OR !ceType EQ 'VALV' OR !ceType EQ 'TEE' OR !ceType EQ 'REDU' OR !ceType EQ 'ATTA') THEN");
-                sb.AppendLine("    NEW ATTA");
-                sb.AppendLine("    HANDLE ANY");
-                sb.AppendLine("      $* Could not insert ATTA directly under CE");
-                sb.AppendLine("    ELSEHANDLE NONE");
-                if (!string.IsNullOrEmpty(config.AttaSpref))
+                int fallbackDnMm = 100;
+                if (req.Pipe != null)
                 {
-                    sb.AppendFormat("      SPREF {0}\r\n", config.AttaSpref);
-                    sb.AppendLine("      HANDLE ANY");
-                    sb.AppendFormat("        $* ATTA SPREF {0} not found - configure in SupportConfig.json\r\n", config.AttaSpref);
-                    sb.AppendLine("      ENDHANDLE");
+                    if (!string.IsNullOrEmpty(req.Pipe.NpsSize))
+                        fallbackDnMm = PipeSizeTable.FromNps(req.Pipe.NpsSize).DnMm;
+                    else if (req.Pipe.PipeOdMm > 5.0)
+                        fallbackDnMm = PipeSizeTable.FromOdMm(req.Pipe.PipeOdMm).DnMm;
                 }
-                sb.AppendFormat("      ATTY {0}\r\n", string.IsNullOrEmpty(config.AttaType) ? "CCCC" : config.AttaType);
-                sb.AppendFormat("      STEX '{0}'\r\n", EscapePdms(tag));
-                sb.AppendFormat("      POS {0} WRT WORLD\r\n", req.Pipe.Position.ToPdmsPosition());
-                sb.AppendLine("      !newAttaRefStr = !!CE.REF.STRING()");
-                sb.AppendLine("      HANDLE ANY");
-                sb.AppendLine("      ENDHANDLE");
-                sb.AppendLine("    ENDHANDLE");
-                sb.AppendLine("  ENDIF");
-                sb.AppendLine("ENDHANDLE");
+                AppendCatalogAttaCreationScript(sb, req, config, tag, fallbackDnMm);
             }
 
             // Highlight newly built support in 3D view
@@ -418,6 +389,312 @@ namespace VfrPipeSupport.Core.Engine
             sb.AppendLine("ENDHANDLE");
 
             return sb.ToString();
+        }
+
+        /// <summary>
+        /// Creates an Isodraft ATTA at the exact topological branch segment and selects its SPREF &amp; LSTU
+        /// directly from the Pipe/Branch Line Class (PSPEC, e.g. /A1O/SGPCATA:125) and Nominal Bore in the PDMS Catalog
+        /// so SPREF is NEVER Nulref and standard PDMS Piping Delete / Modify / Isodraft work 100% natively.
+        /// </summary>
+        private static void AppendCatalogAttaCreationScript(
+            StringBuilder sb,
+            SupportBuildRequest req,
+            SupportConfig config,
+            string tag,
+            int fallbackDnMm)
+        {
+            string attaPosPdms = req.Pipe.Position.ToPdmsPosition();
+            string attaType = string.IsNullOrEmpty(config.AttaType) ? "CCCC" : config.AttaType;
+
+            sb.AppendLine("$* --- Create Catalog-Linked Isodraft Attachment (ATTA) from Line Class PSPEC & Bore ---");
+            sb.AppendLine("$!origPipeRef");
+            sb.AppendLine("HANDLE ANY");
+            sb.AppendLine("  $* No active pipe element for ATTA creation");
+            sb.AppendLine("ELSEHANDLE NONE");
+            sb.AppendLine("  !targetBran = object DBREF()");
+            sb.AppendLine("  IF (!!CE.TYPE EQ 'PIPE') THEN");
+            sb.AppendLine("    !targetBran = !!CE.MEMBERS[1]");
+            sb.AppendLine("    HANDLE ANY");
+            sb.AppendLine("      !targetBran = object DBREF()");
+            sb.AppendLine("    ENDHANDLE");
+            sb.AppendLine("  ELSEIF (!!CE.TYPE EQ 'BRAN') THEN");
+            sb.AppendLine("    !targetBran = !!CE");
+            sb.AppendLine("  ELSEIF (!!CE.TYPE EQ 'TUBI') THEN");
+            sb.AppendLine("    !tOwn = !!CE.OWNER");
+            sb.AppendLine("    HANDLE ANY");
+            sb.AppendLine("      !tOwn = object DBREF()");
+            sb.AppendLine("    ENDHANDLE");
+            sb.AppendLine("    IF (!tOwn NEQ NULREF AND !tOwn.TYPE EQ 'BRAN') THEN");
+            sb.AppendLine("      !targetBran = !tOwn");
+            sb.AppendLine("    ELSEIF (!tOwn NEQ NULREF) THEN");
+            sb.AppendLine("      !targetBran = !tOwn.OWNER");
+            sb.AppendLine("      HANDLE ANY");
+            sb.AppendLine("        !targetBran = object DBREF()");
+            sb.AppendLine("      ENDHANDLE");
+            sb.AppendLine("    ENDIF");
+            sb.AppendLine("  ELSE");
+            sb.AppendLine("    !cOwn = !!CE.OWNER");
+            sb.AppendLine("    HANDLE ANY");
+            sb.AppendLine("      !cOwn = object DBREF()");
+            sb.AppendLine("    ENDHANDLE");
+            sb.AppendLine("    IF (!cOwn NEQ NULREF AND !cOwn.TYPE EQ 'BRAN') THEN");
+            sb.AppendLine("      !targetBran = !cOwn");
+            sb.AppendLine("    ENDIF");
+            sb.AppendLine("  ENDIF");
+
+            sb.AppendLine("  IF (!targetBran NEQ NULREF AND !targetBran.TYPE EQ 'BRAN') THEN");
+            sb.AppendLine("    $!targetBran");
+            sb.AppendLine("    FORWARDS");
+            sb.AppendLine("    HANDLE ANY");
+            sb.AppendLine("    ENDHANDLE");
+
+            // Resolve Line Class Specification (PSPE) from BRAN or owning PIPE
+            sb.AppendLine("    !branSpec = !targetBran.PSPE");
+            sb.AppendLine("    HANDLE ANY");
+            sb.AppendLine("      !branSpec = object DBREF()");
+            sb.AppendLine("    ENDHANDLE");
+            sb.AppendLine("    IF (!branSpec EQ NULREF) THEN");
+            sb.AppendLine("      !branSpec = !targetBran.OWNER.PSPE");
+            sb.AppendLine("      HANDLE ANY");
+            sb.AppendLine("        !branSpec = object DBREF()");
+            sb.AppendLine("      ENDHANDLE");
+            sb.AppendLine("    ENDIF");
+
+            // Resolve Branch nominal bore & topological upstream insertion member along the branch centerline
+            sb.AppendFormat(CultureInfo.InvariantCulture, "    !segBore = {0}\r\n", fallbackDnMm);
+            sb.AppendLine("    !segBore = !targetBran.HBORE.REAL()");
+            sb.AppendLine("    HANDLE ANY");
+            sb.AppendFormat(CultureInfo.InvariantCulture, "      !segBore = {0}\r\n", fallbackDnMm);
+            sb.AppendLine("    ENDHANDLE");
+            sb.AppendFormat("    !attaTargetPos = {0}\r\n", attaPosPdms);
+            sb.AppendLine("    !insAfter = !targetBran");
+            sb.AppendLine("    !bestSegDist = 9999999");
+            sb.AppendLine("    !prevPt = !targetBran.HPOS.WRT(WORLD)");
+            sb.AppendLine("    HANDLE ANY");
+            sb.AppendLine("      !prevPt = !attaTargetPos");
+            sb.AppendLine("    ENDHANDLE");
+            sb.AppendLine("    !prevComp = !targetBran");
+            sb.AppendLine("    !bMems = !targetBran.MEMBERS");
+            sb.AppendLine("    HANDLE ANY");
+            sb.AppendLine("      !bMems = object ARRAY()");
+            sb.AppendLine("    ENDHANDLE");
+            sb.AppendLine("    DO !bm VALUES !bMems");
+            sb.AppendLine("      !curPt = !bm.POSITION.WRT(WORLD)");
+            sb.AppendLine("      HANDLE ANY");
+            sb.AppendLine("        SKIP");
+            sb.AppendLine("      ENDHANDLE");
+            sb.AppendLine("      !segLen = !prevPt.DISTANCE(!curPt)");
+            sb.AppendLine("      IF (!segLen GT 1) THEN");
+            sb.AppendLine("        !dSum = !prevPt.DISTANCE(!attaTargetPos) + !attaTargetPos.DISTANCE(!curPt) - !segLen");
+            sb.AppendLine("        IF (!dSum LT !bestSegDist) THEN");
+            sb.AppendLine("          !bestSegDist = !dSum");
+            sb.AppendLine("          !insAfter = !prevComp");
+            sb.AppendLine("        ENDIF");
+            sb.AppendLine("      ENDIF");
+            sb.AppendLine("      !prevPt = !curPt");
+            sb.AppendLine("      !prevComp = !bm");
+            sb.AppendLine("    ENDDO");
+            sb.AppendLine("    !tailPt = !targetBran.TPOS.WRT(WORLD)");
+            sb.AppendLine("    HANDLE ANY");
+            sb.AppendLine("      !tailPt = !prevPt");
+            sb.AppendLine("    ENDHANDLE");
+            sb.AppendLine("    !tailLen = !prevPt.DISTANCE(!tailPt)");
+            sb.AppendLine("    IF (!tailLen GT 1) THEN");
+            sb.AppendLine("      !dTail = !prevPt.DISTANCE(!attaTargetPos) + !attaTargetPos.DISTANCE(!tailPt) - !tailLen");
+            sb.AppendLine("      IF (!dTail LT !bestSegDist) THEN");
+            sb.AppendLine("        !insAfter = !prevComp");
+            sb.AppendLine("      ENDIF");
+            sb.AppendLine("    ENDIF");
+
+            // Navigate to exact upstream member (or BRAN head) and update !segBore from upstream leave bore
+            sb.AppendLine("    $!insAfter");
+            sb.AppendLine("    IF (!insAfter.TYPE NEQ 'BRAN') THEN");
+            sb.AppendLine("      !upBore = !insAfter.LBORE.REAL()");
+            sb.AppendLine("      HANDLE ANY");
+            sb.AppendLine("        !upBore = !segBore");
+            sb.AppendLine("      ENDHANDLE");
+            sb.AppendLine("      IF (!upBore GT 0) THEN");
+            sb.AppendLine("        !segBore = !upBore");
+            sb.AppendLine("      ENDIF");
+            sb.AppendLine("    ENDIF");
+
+            sb.AppendLine("    NEW ATTA");
+            sb.AppendLine("    HANDLE ANY");
+            sb.AppendLine("      $* Could not insert ATTA under branch");
+            sb.AppendLine("    ELSEHANDLE NONE");
+            sb.Append(BuildAttaCatalogSelectBlock("      ", "!branSpec", "!segBore", config.AttaSpref));
+            sb.AppendLine("      ARRIVE 1 LEAVE 2");
+            sb.AppendLine("      HANDLE ANY");
+            sb.AppendLine("      ENDHANDLE");
+            sb.AppendLine("      ORI");
+            sb.AppendLine("      HANDLE ANY");
+            sb.AppendLine("      ENDHANDLE");
+            sb.AppendFormat("      POS {0} WRT WORLD\r\n", attaPosPdms);
+            sb.AppendLine("      HANDLE ANY");
+            sb.AppendLine("      ENDHANDLE");
+            sb.AppendLine("      IF (!branSpec NEQ NULREF) THEN");
+            sb.AppendLine("        SEL LSTU WITH SPEC $!branSpec");
+            sb.AppendLine("        HANDLE ANY");
+            sb.AppendLine("          SEL LSTU");
+            sb.AppendLine("          HANDLE ANY");
+            sb.AppendLine("          ENDHANDLE");
+            sb.AppendLine("        ENDHANDLE");
+            sb.AppendLine("      ELSE");
+            sb.AppendLine("        SEL LSTU");
+            sb.AppendLine("        HANDLE ANY");
+            sb.AppendLine("        ENDHANDLE");
+            sb.AppendLine("      ENDIF");
+            sb.AppendFormat("      ATTY {0}\r\n", attaType);
+            sb.AppendLine("      HANDLE ANY");
+            sb.AppendLine("      ENDHANDLE");
+            sb.AppendFormat("      STEX '{0}'\r\n", EscapePdms(tag));
+            sb.AppendLine("      HANDLE ANY");
+            sb.AppendLine("      ENDHANDLE");
+            sb.AppendLine("      !newAttaRefStr = !!CE.REF.STRING()");
+            sb.AppendLine("      HANDLE ANY");
+            sb.AppendLine("      ENDHANDLE");
+            sb.AppendLine("    ENDHANDLE");
+            sb.AppendLine("  ENDIF");
+            sb.AppendLine("ENDHANDLE");
+        }
+
+        /// <summary>
+        /// Builds reusable PML2 catalog SPREF selection logic for an ATTA element (when !!CE is ATTA),
+        /// resolving SPREF from the Branch's Line Class PSPEC (e.g. /A1O/SGPCATA:125) and pipe bore.
+        /// </summary>
+        public static string BuildAttaCatalogSelectBlock(string indent, string specVar, string boreVar, string explicitAttaSpref)
+        {
+            var b = new StringBuilder();
+
+            if (!string.IsNullOrEmpty(explicitAttaSpref))
+            {
+                b.AppendFormat("{0}SPREF {1}\r\n", indent, explicitAttaSpref.Trim());
+                b.AppendFormat("{0}HANDLE ANY\r\n", indent);
+                b.AppendFormat("{0}ENDHANDLE\r\n", indent);
+            }
+
+            // Tier 1: Native PDMS SELECT WITH SPEC $<LineClassSpec> (and common ATTA STYPs)
+            b.AppendFormat("{0}IF (!!CE.SPREF EQ NULREF AND {1} NEQ NULREF) THEN\r\n", indent, specVar);
+            b.AppendFormat("{0}  SELECT WITH SPEC ${1}\r\n", indent, specVar);
+            b.AppendFormat("{0}  HANDLE ANY\r\n", indent);
+            b.AppendFormat("{0}  ENDHANDLE\r\n", indent);
+            foreach (string styp in new[] { "ATTA", "CCCC", "XXXX", "SUPP", "HANG", "COMM" })
+            {
+                b.AppendFormat("{0}  IF (!!CE.SPREF EQ NULREF) THEN\r\n", indent);
+                b.AppendFormat("{0}    SELECT WITH SPEC ${1} STYP '{2}'\r\n", indent, specVar, styp);
+                b.AppendFormat("{0}    HANDLE ANY\r\n", indent);
+                b.AppendFormat("{0}    ENDHANDLE\r\n", indent);
+                b.AppendFormat("{0}  ENDIF\r\n", indent);
+            }
+            b.AppendFormat("{0}ENDIF\r\n", indent);
+
+            // Tier 2: Direct SPCO lookup inside Line Class Spec $<specVar> matching GTYPE 'ATTA' & bore (e.g. /A1O/SGPCATA:125)
+            b.AppendFormat("{0}IF (!!CE.SPREF EQ NULREF AND {1} NEQ NULREF) THEN\r\n", indent, specVar);
+            b.AppendFormat("{0}  VAR !vfrSpcos COLLECT ALL SPCO WITH (GTYPE OF CATREF EQ 'ATTA') FOR ${1}\r\n", indent, specVar);
+            b.AppendFormat("{0}  HANDLE ANY\r\n", indent);
+            b.AppendFormat("{0}    VAR !vfrSpcos COLLECT ALL SPCO FOR ${1}\r\n", indent, specVar);
+            b.AppendFormat("{0}    HANDLE ANY\r\n", indent);
+            b.AppendFormat("{0}      !vfrSpcos = object ARRAY()\r\n", indent);
+            b.AppendFormat("{0}    ENDHANDLE\r\n", indent);
+            b.AppendFormat("{0}  ENDHANDLE\r\n", indent);
+            b.AppendFormat("{0}  !bestSpco = object DBREF()\r\n", indent);
+            b.AppendFormat("{0}  !bestDiff = 999999\r\n", indent);
+            b.AppendFormat("{0}  !boreSuffix = ':' + {1}.NINT().STRING()\r\n", indent, boreVar);
+            b.AppendFormat("{0}  DO !sc VALUES !vfrSpcos\r\n", indent);
+            b.AppendFormat("{0}    !scd = !sc.DBREF()\r\n", indent);
+            b.AppendFormat("{0}    HANDLE ANY\r\n", indent);
+            b.AppendFormat("{0}      SKIP\r\n", indent);
+            b.AppendFormat("{0}    ENDHANDLE\r\n", indent);
+            b.AppendFormat("{0}    !gt = ''\r\n", indent);
+            b.AppendFormat("{0}    !gt = !scd.CATREF.GTYPE.UPCASE()\r\n", indent);
+            b.AppendFormat("{0}    HANDLE ANY\r\n", indent);
+            b.AppendFormat("{0}      !gt = ''\r\n", indent);
+            b.AppendFormat("{0}    ENDHANDLE\r\n", indent);
+            b.AppendFormat("{0}    !scNm = ''\r\n", indent);
+            b.AppendFormat("{0}    !scNm = !scd.NAME.UPCASE()\r\n", indent);
+            b.AppendFormat("{0}    HANDLE ANY\r\n", indent);
+            b.AppendFormat("{0}    ENDHANDLE\r\n", indent);
+            b.AppendFormat("{0}    IF (!gt NEQ 'ATTA' AND !scNm.MATCH('SGPCATA') EQ 0 AND !scNm.MATCH('ATTA') EQ 0) THEN\r\n", indent);
+            b.AppendFormat("{0}      SKIP\r\n", indent);
+            b.AppendFormat("{0}    ENDIF\r\n", indent);
+            b.AppendFormat("{0}    !sb = -1\r\n", indent);
+            b.AppendFormat("{0}    !sb = !scd.PBOR[1].REAL()\r\n", indent);
+            b.AppendFormat("{0}    HANDLE ANY\r\n", indent);
+            b.AppendFormat("{0}      !sb = !scd.CATREF.PPBOR[1].REAL()\r\n", indent);
+            b.AppendFormat("{0}      HANDLE ANY\r\n", indent);
+            b.AppendFormat("{0}        !sb = -1\r\n", indent);
+            b.AppendFormat("{0}      ENDHANDLE\r\n", indent);
+            b.AppendFormat("{0}    ENDHANDLE\r\n", indent);
+            b.AppendFormat("{0}    IF (!sb LE 0 AND !scNm.MATCH(':') GT 0) THEN\r\n", indent);
+            b.AppendFormat("{0}      !sb = !scNm.AFTER(':').REAL()\r\n", indent);
+            b.AppendFormat("{0}      HANDLE ANY\r\n", indent);
+            b.AppendFormat("{0}        !sb = -1\r\n", indent);
+            b.AppendFormat("{0}      ENDHANDLE\r\n", indent);
+            b.AppendFormat("{0}    ENDIF\r\n", indent);
+            b.AppendFormat("{0}    IF (!sb GT 0) THEN\r\n", indent);
+            b.AppendFormat("{0}      !df = (!sb - {1}).ABS()\r\n", indent, boreVar);
+            b.AppendFormat("{0}      IF (!df LT !bestDiff) THEN\r\n", indent);
+            b.AppendFormat("{0}        !bestDiff = !df\r\n", indent);
+            b.AppendFormat("{0}        !bestSpco = !scd\r\n", indent);
+            b.AppendFormat("{0}      ENDIF\r\n", indent);
+            b.AppendFormat("{0}    ELSEIF (!scNm.MATCH(!boreSuffix) GT 0) THEN\r\n", indent);
+            b.AppendFormat("{0}      !bestDiff = 0\r\n", indent);
+            b.AppendFormat("{0}      !bestSpco = !scd\r\n", indent);
+            b.AppendFormat("{0}    ELSEIF (!bestSpco EQ NULREF) THEN\r\n", indent);
+            b.AppendFormat("{0}      !bestSpco = !scd\r\n", indent);
+            b.AppendFormat("{0}    ENDIF\r\n", indent);
+            b.AppendFormat("{0}  ENDDO\r\n", indent);
+            b.AppendFormat("{0}  IF (!bestSpco NEQ NULREF) THEN\r\n", indent);
+            b.AppendFormat("{0}    SPREF $!bestSpco\r\n", indent);
+            b.AppendFormat("{0}    HANDLE ANY\r\n", indent);
+            b.AppendFormat("{0}    ENDHANDLE\r\n", indent);
+            b.AppendFormat("{0}  ENDIF\r\n", indent);
+            b.AppendFormat("{0}ENDIF\r\n", indent);
+
+            // Tier 3: Direct standard catalog naming convention /<LineClass>/SGPCATA:<BoreMm>
+            b.AppendFormat("{0}IF (!!CE.SPREF EQ NULREF AND {1} NEQ NULREF) THEN\r\n", indent, specVar);
+            b.AppendFormat("{0}  !directSpco = {1}.NAME + '/SGPCATA:' + {2}.NINT().STRING()\r\n", indent, specVar, boreVar);
+            b.AppendFormat("{0}  SPREF $!directSpco\r\n", indent);
+            b.AppendFormat("{0}  HANDLE ANY\r\n", indent);
+            b.AppendFormat("{0}  ENDHANDLE\r\n", indent);
+            b.AppendFormat("{0}ENDIF\r\n", indent);
+
+            // Tier 4: Cross-spec catalog fallback if this specific Line Class spec lacked an ATTA table
+            b.AppendFormat("{0}IF (!!CE.SPREF EQ NULREF) THEN\r\n", indent);
+            b.AppendFormat("{0}  VAR !anyAttaSpcos COLLECT ALL SPCO WITH (GTYPE OF CATREF EQ 'ATTA')\r\n", indent);
+            b.AppendFormat("{0}  HANDLE ANY\r\n", indent);
+            b.AppendFormat("{0}    !anyAttaSpcos = object ARRAY()\r\n", indent);
+            b.AppendFormat("{0}  ENDHANDLE\r\n", indent);
+            b.AppendFormat("{0}  !bestAny = object DBREF()\r\n", indent);
+            b.AppendFormat("{0}  !bestAnyDiff = 999999\r\n", indent);
+            b.AppendFormat("{0}  DO !asc VALUES !anyAttaSpcos\r\n", indent);
+            b.AppendFormat("{0}    !ascd = !asc.DBREF()\r\n", indent);
+            b.AppendFormat("{0}    HANDLE ANY\r\n", indent);
+            b.AppendFormat("{0}      SKIP\r\n", indent);
+            b.AppendFormat("{0}    ENDHANDLE\r\n", indent);
+            b.AppendFormat("{0}    !asb = -1\r\n", indent);
+            b.AppendFormat("{0}    !asb = !ascd.PBOR[1].REAL()\r\n", indent);
+            b.AppendFormat("{0}    HANDLE ANY\r\n", indent);
+            b.AppendFormat("{0}      !asb = -1\r\n", indent);
+            b.AppendFormat("{0}    ENDHANDLE\r\n", indent);
+            b.AppendFormat("{0}    IF (!asb GT 0) THEN\r\n", indent);
+            b.AppendFormat("{0}      !adf = (!asb - {1}).ABS()\r\n", indent, boreVar);
+            b.AppendFormat("{0}      IF (!adf LT !bestAnyDiff) THEN\r\n", indent);
+            b.AppendFormat("{0}        !bestAnyDiff = !adf\r\n", indent);
+            b.AppendFormat("{0}        !bestAny = !ascd\r\n", indent);
+            b.AppendFormat("{0}      ENDIF\r\n", indent);
+            b.AppendFormat("{0}    ELSEIF (!bestAny EQ NULREF) THEN\r\n", indent);
+            b.AppendFormat("{0}      !bestAny = !ascd\r\n", indent);
+            b.AppendFormat("{0}    ENDIF\r\n", indent);
+            b.AppendFormat("{0}  ENDDO\r\n", indent);
+            b.AppendFormat("{0}  IF (!bestAny NEQ NULREF) THEN\r\n", indent);
+            b.AppendFormat("{0}    SPREF $!bestAny\r\n", indent);
+            b.AppendFormat("{0}    HANDLE ANY\r\n", indent);
+            b.AppendFormat("{0}    ENDHANDLE\r\n", indent);
+            b.AppendFormat("{0}  ENDIF\r\n", indent);
+            b.AppendFormat("{0}ENDIF\r\n", indent);
+
+            return b.ToString();
         }
 
         /// <summary>

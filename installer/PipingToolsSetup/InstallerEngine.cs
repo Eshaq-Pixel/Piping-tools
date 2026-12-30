@@ -183,16 +183,31 @@ namespace VfrEngineeringSuite.Setup
                     File.WriteAllText(Path.Combine(desFuncDir, "vfrifc.pmlfnc"), vfrIfcPml, Encoding.ASCII);
                     log("Installed PDMS Piping IFC Exporter PML function: " + Path.Combine(desFuncDir, "vfrifc.pmlfnc"));
 
+                    string vfrTagPdmsPml =
+                        "-- AVEVA PDMS 12.1 SP4 DRAFT Smart Auto-Tagger (Pipes, Equipment & Valves)\r\n" +
+                        "define function !!vfrtag()\r\n" +
+                        "  import 'VfrPipeSupport.Pdms'\r\n" +
+                        "  handle (1000,0)\r\n" +
+                        "  endhandle\r\n" +
+                        "  using namespace 'VfrPipeSupport.Aveva'\r\n" +
+                        "  !app = object DraftTagAppLauncher()\r\n" +
+                        "  !app.ShowForm()\r\n" +
+                        "endfunction\r\n";
+                    File.WriteAllText(Path.Combine(comFuncDir, "vfrtag.pmlfnc"), vfrTagPdmsPml, Encoding.ASCII);
+                    log("Installed PDMS DRAFT Smart Auto-Tagger PML function: " + Path.Combine(comFuncDir, "vfrtag.pmlfnc"));
+
                     RegisterInPmlIndex(pmlLib, new Dictionary<string, string>
                     {
                         { "vfrsupport.pmlfnc", "/design/functions/" },
                         { "vfrsupport_pdms.pmlfnc", "/design/functions/" },
                         { "vfrsupportpickcb.pmlfnc", "/design/functions/" },
                         { "vfrifc.pmlfnc", "/design/functions/" },
+                        { "vfrtag.pmlfnc", "/common/functions/" },
                         { "vfrsupport16.png", "/icons/actions/" }
                     }, log);
 
                     PatchPdmsDesignFormForSupport(opt.PdmsDir, Path.Combine(iconDir, "vfrsupport16.png"), log);
+                    PatchDraftFormForAutoTagger(opt.PdmsDir, Path.Combine(iconDir, "vfrsupport16.png"), log);
                 }
 
                 if (opt.InstallPdmsPipingPlan)
@@ -223,12 +238,41 @@ namespace VfrEngineeringSuite.Setup
                 }
                 else
                 {
-                    log("--- Installing Standard Pipe Support Generator for AVEVA E3D ---");
+                    log("--- Installing Standard Pipe Support Studio & E3D DRAW Auto-Tagger for AVEVA E3D ---");
                     ExtractResource("VfrPipeSupport.E3d.dll", Path.Combine(opt.E3dDir, "VfrPipeSupport.E3d.dll"), log);
                     ExtractResource("SupportConfig.json", Path.Combine(opt.E3dDir, "SupportConfig.json"), log);
-                    string e3dPml = Path.Combine(opt.E3dDir, @"PMLLIB\design\functions");
-                    EnsureDir(e3dPml);
-                    ExtractResource("vfrsupporte3d.pmlfnc", Path.Combine(e3dPml, "vfrsupporte3d.pmlfnc"), log);
+                    string e3dPmlLib = Path.Combine(opt.E3dDir, "PMLLIB");
+                    string e3dDesPml = Path.Combine(e3dPmlLib, @"design\functions");
+                    string e3dComPml = Path.Combine(e3dPmlLib, @"common\functions");
+                    string e3dIconDir = Path.Combine(e3dPmlLib, @"icons\actions");
+                    EnsureDir(e3dDesPml);
+                    EnsureDir(e3dComPml);
+                    EnsureDir(e3dIconDir);
+
+                    ExtractResource("vfrsupporte3d.pmlfnc", Path.Combine(e3dDesPml, "vfrsupporte3d.pmlfnc"), log);
+                    ExtractResource("vfrsupport16.png", Path.Combine(e3dIconDir, "vfrsupport16.png"), log);
+
+                    string vfrTagE3dPml =
+                        "-- AVEVA E3D DRAW Smart Auto-Tagger (Pipes, Equipment & Valves)\r\n" +
+                        "define function !!vfrtag()\r\n" +
+                        "  import 'VfrPipeSupport.E3d'\r\n" +
+                        "  handle (1000,0)\r\n" +
+                        "  endhandle\r\n" +
+                        "  using namespace 'VfrPipeSupport.Aveva'\r\n" +
+                        "  !app = object DraftTagAppLauncher()\r\n" +
+                        "  !app.ShowForm()\r\n" +
+                        "endfunction\r\n";
+                    File.WriteAllText(Path.Combine(e3dComPml, "vfrtag.pmlfnc"), vfrTagE3dPml, Encoding.ASCII);
+                    log("Installed E3D DRAW Smart Auto-Tagger PML function (call !!vfrtag()): " + Path.Combine(e3dComPml, "vfrtag.pmlfnc"));
+
+                    RegisterInPmlIndex(e3dPmlLib, new Dictionary<string, string>
+                    {
+                        { "vfrsupporte3d.pmlfnc", "/design/functions/" },
+                        { "vfrtag.pmlfnc", "/common/functions/" },
+                        { "vfrsupport16.png", "/icons/actions/" }
+                    }, log);
+
+                    PatchDraftFormForAutoTagger(opt.E3dDir, Path.Combine(e3dIconDir, "vfrsupport16.png"), log);
                 }
             }
 
@@ -282,6 +326,7 @@ namespace VfrEngineeringSuite.Setup
                 DeleteFileSafe(Path.Combine(pmlLib, @"design\functions\vfrsupport_pdms.pmlfnc"), log);
                 DeleteFileSafe(Path.Combine(pmlLib, @"design\functions\vfrsupportpickcb.pmlfnc"), log);
                 DeleteFileSafe(Path.Combine(pmlLib, @"design\functions\vfrifc.pmlfnc"), log);
+                DeleteFileSafe(Path.Combine(pmlLib, @"common\functions\vfrtag.pmlfnc"), log);
                 DeleteFileSafe(Path.Combine(pmlLib, @"common\functions\pipingplan.pmlfnc"), log);
                 DeleteFileSafe(Path.Combine(pmlLib, @"icons\actions\vfrsupport16.png"), log);
                 DeleteFileSafe(Path.Combine(pmlLib, @"icons\actions\pipingplan16.png"), log);
@@ -593,6 +638,52 @@ namespace VfrEngineeringSuite.Setup
             {
                 File.WriteAllText(formPath, txt, Encoding.ASCII);
                 log("Patched PDMS DRAFT toolbar & Draft menu for Piping Plan Generator.");
+            }
+        }
+
+        private static void PatchDraftFormForAutoTagger(string avevaDir, string iconPath, Action<string> log)
+        {
+            string formPath = Path.Combine(avevaDir, @"PMLLIB\draft\forms\appdramain.pmlfrm");
+            if (!File.Exists(formPath)) return;
+            EnsureBackup(formPath, log);
+
+            string txt = File.ReadAllText(formPath);
+            bool changed = false;
+
+            if (!txt.Contains("mtbVfrDraftTag"))
+            {
+                string anchor = txt.Contains("button .mtbPipingPlan") ? "button .mtbPipingPlan" : "button .mtbPrintCe";
+                int idx = txt.IndexOf(anchor, StringComparison.Ordinal);
+                if (idx > 0)
+                {
+                    int eol = txt.IndexOf('\n', idx);
+                    string ins =
+                        "\r\n  -- Smart Auto-Tagger (Pipes, Equipment & Valves)\r\n" +
+                        "  !vtPix = !!pml.getPathName('vfrsupport' & !iconSize & '.png')\r\n" +
+                        "  handle any\r\n" +
+                        "    !vtPix = '" + iconPath + "'\r\n" +
+                        "  endhandle\r\n" +
+                        "  button .mtbVfrDraftTag 'Auto Tag' tooltip 'Smart Auto-Tagger for Pipes, Equipment & Valves (Draft / E3D Draw)' pixmap \"$!<vtPix>\" width $!iconSize height $!iconSize callback |call !!vfrtag()|\r\n";
+                    txt = txt.Insert(eol + 1, ins);
+                    changed = true;
+                }
+            }
+
+            if (!txt.Contains("vfrDraftTagDra"))
+            {
+                string target = "  !menu.add('MENU', 'Modules', 'modules', 'modules')";
+                if (txt.Contains(target))
+                {
+                    txt = txt.Replace(target,
+                        "  !menu.add('CALLBACK', 'Smart Auto-Tagger (Pipes, Equipment & Valves)...', 'call !!vfrtag()', 'vfrDraftTagDra')\r\n  !menu.add('SEPARATOR')\r\n" + target);
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                File.WriteAllText(formPath, txt, Encoding.ASCII);
+                log("Patched DRAFT / E3D DRAW toolbar & menu for Smart Auto-Tagger (call !!vfrtag()).");
             }
         }
 

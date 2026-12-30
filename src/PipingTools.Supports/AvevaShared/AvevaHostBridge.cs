@@ -905,6 +905,122 @@ namespace VfrPipeSupport.Aveva
             }
         }
 
+        /// <summary>
+        /// Repairs all existing legacy ATTA elements with SPREF = Nulref (=0/0) across the MDB (or selected PIPE/SITE)
+        /// by assigning their exact catalog SPREF &amp; LSTU from their owning Branch's Line Class (PSPE, e.g. /A1O/SGPCATA:125) and bore,
+        /// so PDMS native Delete / Modify / Isodraft work without any =0/0 error.
+        /// </summary>
+        public bool RepairNullSprefAttas(out string statusMessage)
+        {
+            statusMessage = "";
+            try
+            {
+                string outPath = Path.Combine(Path.GetTempPath(), "vfr_ps_repair_attas.txt");
+                string macPath = Path.Combine(Path.GetTempPath(), "vfr_ps_repair_attas.mac");
+                if (File.Exists(outPath)) File.Delete(outPath);
+                string pmlOut = outPath.Replace("\\", "/");
+
+                var sb = new StringBuilder();
+                sb.AppendLine("ONERROR CONTINUE");
+                sb.AppendLine("!savedCe = !!CE");
+                sb.AppendLine("!out = object ARRAY()");
+                sb.AppendLine("!fixedCount = 0");
+                sb.AppendLine("!checkedCount = 0");
+                sb.AppendLine("VAR !allAttas COLLECT ALL ATTA");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("  !allAttas = object ARRAY()");
+                sb.AppendLine("ENDHANDLE");
+
+                sb.AppendLine("DO !a VALUES !allAttas");
+                sb.AppendLine("  !ad = !a.DBREF()");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    SKIP");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  !checkedCount = !checkedCount + 1");
+                sb.AppendLine("  !sp = object DBREF()");
+                sb.AppendLine("  !sp = !ad.SPREF");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    !sp = object DBREF()");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  IF (!sp NEQ NULREF) THEN");
+                sb.AppendLine("    SKIP");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("  !br = !ad.OWNER");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    SKIP");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  IF (!br EQ NULREF OR !br.TYPE NEQ 'BRAN') THEN");
+                sb.AppendLine("    SKIP");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("  !branSpec = !br.PSPE");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    !branSpec = object DBREF()");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  IF (!branSpec EQ NULREF) THEN");
+                sb.AppendLine("    !branSpec = !br.OWNER.PSPE");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      !branSpec = object DBREF()");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("  !segBore = 100");
+                sb.AppendLine("  !segBore = !br.HBORE.REAL()");
+                sb.AppendLine("  HANDLE ANY");
+                sb.AppendLine("    !segBore = 100");
+                sb.AppendLine("  ENDHANDLE");
+                sb.AppendLine("  $!ad");
+                sb.Append(PdmsCommandGenerator.BuildAttaCatalogSelectBlock("  ", "!branSpec", "!segBore", ""));
+                sb.AppendLine("  IF (!branSpec NEQ NULREF) THEN");
+                sb.AppendLine("    SEL LSTU WITH SPEC $!branSpec");
+                sb.AppendLine("    HANDLE ANY");
+                sb.AppendLine("      SEL LSTU");
+                sb.AppendLine("      HANDLE ANY");
+                sb.AppendLine("      ENDHANDLE");
+                sb.AppendLine("    ENDHANDLE");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("  IF (!!CE.SPREF NEQ NULREF) THEN");
+                sb.AppendLine("    !fixedCount = !fixedCount + 1");
+                sb.AppendLine("  ENDIF");
+                sb.AppendLine("ENDDO");
+
+                sb.AppendLine("$!savedCe");
+                sb.AppendLine("HANDLE ANY");
+                sb.AppendLine("ENDHANDLE");
+                sb.AppendLine("!out.append('CHECKED=' + !checkedCount.STRING())");
+                sb.AppendLine("!out.append('FIXED=' + !fixedCount.STRING())");
+                sb.AppendFormat("!f = object FILE('{0}')\r\n", pmlOut);
+                sb.AppendLine("!f.writefile('OVERWRITE', !out)");
+
+                _isInternalBusy = true;
+                try
+                {
+                    File.WriteAllText(macPath, sb.ToString(), Encoding.ASCII);
+                    RunMacroFile(macPath);
+                }
+                finally
+                {
+                    _isInternalBusy = false;
+                }
+
+                if (File.Exists(outPath))
+                {
+                    var d = ParseKeyValues(File.ReadAllLines(outPath));
+                    string chk = Get(d, "CHECKED");
+                    string fxd = Get(d, "FIXED");
+                    statusMessage = string.Format("تعمیر کاتالوگ ATTA انجام شد: از {0} اتچمنت بررسی‌شده، {1} اتچمنت فاقد کاتالوگ (Spref Nulref) به SPREF کلاس خط و سایز لوله متصل شدند و اکنون به راحتی قابل ویرایش و حذف هستند.",
+                        string.IsNullOrEmpty(chk) ? "0" : chk, string.IsNullOrEmpty(fxd) ? "0" : fxd);
+                    return true;
+                }
+
+                statusMessage = "فرمان تعمیر ATTA اجرا شد.";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                statusMessage = "خطا در تعمیر SPREF اتچمنت‌ها: " + ex.Message;
+                return false;
+            }
+        }
+
         private void DeleteLinkedAttaByTag(string pipeName, string supportTag)
         {
             try

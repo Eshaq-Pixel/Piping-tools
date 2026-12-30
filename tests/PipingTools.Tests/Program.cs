@@ -514,6 +514,77 @@ namespace PipingTools.Tests
             Assert(ifc4Stats.ExportedPipes == 2 && ifc4Text.Contains("FILE_SCHEMA(('IFC4'));") && ifc4Text.Contains("IFCPIPESEGMENT(") && ifc4Text.Contains("IFCPIPEFITTING("),
                 "ConvertRvmToIfcFile (IFC4) generates native IFCPIPESEGMENT & IFCPIPEFITTING entities");
 
+            // 6. Verify Catalog-Selected ATTA (from Line Class PSPEC & Pipe Bore, e.g. /A1O/SGPCATA:125)
+            var atta5Req = new VfrPipeSupport.Core.Models.SupportBuildRequest
+            {
+                Standard = repo.GetByCode("GS6"),
+                Pipe = new VfrPipeSupport.Core.Models.PipeContext
+                {
+                    RefNo = "=16388/11541",
+                    BranchName = "/5\"-MX-001-01-A1O-N/B1",
+                    PipeName = "/5\"-MX-001-01-A1O-N",
+                    NpsSize = "5\"",
+                    PipeOdMm = 141.3,
+                    Position = new VfrPipeSupport.Core.Models.Vector3D(2500, 1400, 3200),
+                    Direction = new VfrPipeSupport.Core.Models.Vector3D(1, 0, 0)
+                },
+                AreaNo = "100",
+                SerialNo = "012",
+                CreateAttaForIsodraft = true
+            };
+            var atta5Res = builder.Build(atta5Req, cfg, false);
+            Assert(atta5Res.GeneratedScript.Contains("!branSpec = !targetBran.PSPE") &&
+                   atta5Res.GeneratedScript.Contains("!segBore = 125") &&
+                   atta5Res.GeneratedScript.Contains("SELECT WITH SPEC $!branSpec") &&
+                   atta5Res.GeneratedScript.Contains("/SGPCATA:") &&
+                   atta5Res.GeneratedScript.Contains("SEL LSTU WITH SPEC $!branSpec"),
+                "PdmsCommandGenerator selects ATTA SPREF & LSTU directly from Branch Line Class (PSPEC) and 5\" (125mm) bore in Catalog");
+
+            // 7. Verify PDMS DRAFT & E3D DRAW Smart Auto-Tagger (Pipes, Equipment & Valves collision-free layout & GLAB macro)
+            var draView = new VfrPipeSupport.Core.Engine.DraftViewInfo
+            {
+                ViewRef = "=24001/501",
+                ViewName = "/DRWG-101/S1/PLAN-VIEW",
+                Title = "KEY PIPING PLAN",
+                ScaleDenom = 50.0,
+                LookDirection = "D"
+            };
+            var draItems = new List<VfrPipeSupport.Core.Engine.DraftTaggableItem>
+            {
+                new VfrPipeSupport.Core.Engine.DraftTaggableItem { Kind = VfrPipeSupport.Core.Engine.DraftTagTargetKind.Equipment, AttachDesignRef = "=16388/500", DisplayName = "/P-101A", Description = "FEED PUMP", WorldE = 10000, WorldN = 10000, WorldU = 1200 },
+                new VfrPipeSupport.Core.Engine.DraftTaggableItem { Kind = VfrPipeSupport.Core.Engine.DraftTagTargetKind.Pipe, AttachDesignRef = "=16388/11541", DisplayName = "/5\"-MX-001-01-A1O-N", OwnerPipeName = "/5\"-MX-001-01-A1O-N", LineClass = "A1O", NominalBoreMm = 125, NpsText = "5\"", PipeOdMm = 141.3, WorldE = 10020, WorldN = 10020, WorldU = 3500 },
+                new VfrPipeSupport.Core.Engine.DraftTaggableItem { Kind = VfrPipeSupport.Core.Engine.DraftTagTargetKind.Pipe, AttachDesignRef = "=16388/11450", DisplayName = "/10\"-BA-005-45-A1K-N", OwnerPipeName = "/10\"-BA-005-45-A1K-N", LineClass = "A1K", NominalBoreMm = 250, NpsText = "10\"", PipeOdMm = 273.1, WorldE = 10030, WorldN = 10025, WorldU = 3500 },
+                new VfrPipeSupport.Core.Engine.DraftTaggableItem { Kind = VfrPipeSupport.Core.Engine.DraftTagTargetKind.Valve, AttachDesignRef = "=16388/11999", DisplayName = "/XV-101", LineClass = "A1O", NominalBoreMm = 125, NpsText = "5\"", SprefName = "/A1O/BV150:125", WorldE = 10010, WorldN = 10015, WorldU = 3500 }
+            };
+            var draCfg = new VfrPipeSupport.Core.Engine.DraftTagSettings
+            {
+                PipeFormat = VfrPipeSupport.Core.Engine.DraftPipeTagFormat.LineAndBopElevation,
+                EquipFormat = VfrPipeSupport.Core.Engine.DraftEquipTagFormat.EquipNameAndDescription,
+                ValveFormat = VfrPipeSupport.Core.Engine.DraftValveTagFormat.ValveNameAndSize
+            };
+            VfrPipeSupport.Core.Engine.DraftAutoTagEngine.ComputeNonOverlappingLayout(draItems, draView, draCfg);
+            Assert(draItems[0].PreviewTagText.Contains("P-101A#/FEED PUMP") &&
+                   draItems[1].PreviewTagText.Contains("5\"-MX-001-01-A1O-N#/BOP EL.") &&
+                   draItems[3].PreviewTagText.Contains("XV-101 (5\")"),
+                "DraftAutoTagEngine formats Equipment, Pipe+BOP, and Valve+Size tags accurately");
+
+            // Ensure tightly clustered elements received distinct non-colliding 2D sheet offsets
+            bool offsetsDistinct = !(Math.Abs(draItems[1].OffsetDxMm - draItems[2].OffsetDxMm) < 0.5 &&
+                                     Math.Abs(draItems[1].OffsetDyMm - draItems[2].OffsetDyMm) < 0.5);
+            Assert(offsetsDistinct,
+                $"DraftAutoTagEngine assigns distinct non-overlapping 2D offsets to adjacent parallel pipes (({draItems[1].OffsetDxMm},{draItems[1].OffsetDyMm}) vs ({draItems[2].OffsetDxMm},{draItems[2].OffsetDyMm}))");
+
+            string draMacro = VfrPipeSupport.Core.Engine.DraftAutoTagEngine.GenerateDraftTagMacro(draView, draItems, draCfg, true);
+            Assert(draMacro.Contains("VFR-TAG-PIPES") &&
+                   draMacro.Contains("VFR-TAG-EQUIP") &&
+                   draMacro.Contains("VFR-TAG-VALVES") &&
+                   draMacro.Contains("NEW GLAB") &&
+                   draMacro.Contains("ON =16388/500") &&
+                   draMacro.Contains("ON =16388/11541") &&
+                   draMacro.Contains("ON =16388/11999") &&
+                   draMacro.Contains("OSET TRUE"),
+                "DraftAutoTagEngine generates native associative GLAB layers & relative offsets for PDMS DRAFT and AVEVA E3D DRAW");
+
             // Also verify against real exported PDMS 12.1 SP4 plant RVM if available on dev machine (on a temp copy)
             string realDesktopRvm = @"C:\Users\sadeghi\Desktop\Piping_ByLineClass.rvm";
             string realScanTxt = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vfr_ps_pipe_classes.txt");

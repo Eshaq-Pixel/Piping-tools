@@ -493,7 +493,7 @@ namespace VfrPipeSupport.UI
             _btnSafeDeleteSuppAtta = new Button
             {
                 Text = "× Del ATTA/Sup",
-                Width = 104,
+                Width = 98,
                 Height = 26,
                 Font = new Font("Segoe UI", 7.8F, FontStyle.Bold),
                 Visible = (_host is ISupportEditHost)
@@ -501,10 +501,29 @@ namespace VfrPipeSupport.UI
             VfrBrandingBar.StyleModernButton(_btnSafeDeleteSuppAtta, VfrBrandingBar.AccentRed, Color.White, true);
             _btnSafeDeleteSuppAtta.Click += OnSafeDeleteSupportOrAttaClick;
 
+            var btnFixNullAttas = new Button
+            {
+                Text = "Fix ATTA Spref",
+                Width = 92,
+                Height = 26,
+                Font = new Font("Segoe UI", 7.8F, FontStyle.Bold),
+                Visible = (_host is ISupportEditHost)
+            };
+            VfrBrandingBar.StyleModernButton(btnFixNullAttas, Color.FromArgb(14, 116, 144), Color.White, true);
+            btnFixNullAttas.Click += (s, e) =>
+            {
+                var eh = _host as ISupportEditHost;
+                if (eh == null) return;
+                string fMsg;
+                eh.RepairNullSprefAttas(out fMsg);
+                SetStatus(fMsg);
+                MessageBox.Show(fMsg, "ATTA Line Class Catalog Repair", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            };
+
             _btnToggle3DTags = new Button
             {
                 Text = "3D Tags",
-                Width = 68,
+                Width = 64,
                 Height = 26,
                 Font = new Font("Segoe UI", 7.8F, FontStyle.Bold),
                 Visible = (_host is ISupportEditHost)
@@ -515,6 +534,7 @@ namespace VfrPipeSupport.UI
             placeBar.Controls.Add(_btnPick3DPoint);
             placeBar.Controls.Add(_btnEditSupportTop);
             placeBar.Controls.Add(_btnSafeDeleteSuppAtta);
+            placeBar.Controls.Add(btnFixNullAttas);
             placeBar.Controls.Add(_btnToggle3DTags);
             placeBar.Controls.Add(_chkAutoFollow);
             placeBar.Controls.Add(_chkShow3DAid);
@@ -532,19 +552,21 @@ namespace VfrPipeSupport.UI
             // --- Group 2: Support Parameters & Coding ---
             var grpParams = new GroupBox
             {
-                Text = "2. Standard Parameters, Manual Overrides (0 = PDF Auto) & Automatic SYMBOL & CODING",
+                Text = "2. Standard Parameters, Manual Overrides (0 = PDF Auto) & Live Support Number / Tag Preview",
                 Dock = DockStyle.Top,
-                Height = 296,
+                Height = 272,
                 Padding = new Padding(8, 6, 8, 4)
             };
 
-            var pGrid = new TableLayoutPanel { Dock = DockStyle.Top, Height = 216, ColumnCount = 6 };
+            var pGrid = new TableLayoutPanel { Dock = DockStyle.Top, Height = 160, ColumnCount = 6, RowCount = 5 };
             pGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 88));
             pGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34));
             pGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 88));
             pGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33));
             pGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 88));
             pGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33));
+            for (int rIdx = 0; rIdx < 5; rIdx++)
+                pGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 31F));
 
             _cmbZone = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDown };
             _cmbZone.TextChanged += OnAnyInputChanged;
@@ -625,12 +647,13 @@ namespace VfrPipeSupport.UI
 
             _txtLiveTag = new TextBox
             {
-                Width = 220,
+                Width = 240,
                 ReadOnly = true,
-                BackColor = Color.FromArgb(236, 246, 255),
-                ForeColor = Color.FromArgb(0, 64, 140),
-                Font = new Font("Consolas", 10.5F, FontStyle.Bold),
-                Margin = new Padding(0, 1, 4, 0)
+                BackColor = Color.FromArgb(224, 242, 254),
+                ForeColor = Color.FromArgb(12, 74, 110),
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("Consolas", 11.2F, FontStyle.Bold),
+                Margin = new Padding(4, 2, 6, 0)
             };
             _txtLiveTag.TextChanged += (s, e) =>
             {
@@ -697,21 +720,44 @@ namespace VfrPipeSupport.UI
             pGrid.Controls.Add(_chkCreateAtta, 4, 4);
             pGrid.SetColumnSpan(_chkCreateAtta, 2);
 
+            // Dedicated Prominent Unclipped Live Support Number / Tag Preview Banner
+            var tagPreviewBar = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 42,
+                BackColor = Color.FromArgb(239, 246, 255),
+                Padding = new Padding(8, 6, 6, 4)
+            };
+            tagPreviewBar.Paint += (s, e) =>
+            {
+                using (var pAccent = new Pen(VfrBrandingBar.AccentCyan, 4))
+                    e.Graphics.DrawLine(pAccent, 0, 0, 0, tagPreviewBar.Height);
+                using (var pBorder = new Pen(Color.FromArgb(186, 230, 253), 1))
+                    e.Graphics.DrawRectangle(pBorder, 0, 0, tagPreviewBar.Width - 1, tagPreviewBar.Height - 1);
+            };
+
             var tagStrip = new FlowLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 WrapContents = false,
+                BackColor = Color.Transparent,
                 Margin = new Padding(0)
             };
-            tagStrip.Controls.Add(_cmbTagMode);
+            var lblTagTitle = new Label
+            {
+                Text = "پیش‌نمایش شماره ساپورت (Support Tag):",
+                AutoSize = true,
+                ForeColor = Color.FromArgb(15, 23, 42),
+                Font = new Font("Segoe UI", 8.8F, FontStyle.Bold),
+                Padding = new Padding(2, 5, 4, 0)
+            };
+            tagStrip.Controls.Add(lblTagTitle);
             tagStrip.Controls.Add(_txtLiveTag);
+            tagStrip.Controls.Add(_cmbTagMode);
             tagStrip.Controls.Add(_btnNextFreeSerial);
             tagStrip.Controls.Add(_chkAutoIncSerial);
             tagStrip.Controls.Add(_chkAutoAreaFromPipe);
-
-            pGrid.Controls.Add(new Label { Text = "Support Tag:", Anchor = AnchorStyles.Left, AutoSize = true, Font = new Font("Segoe UI", 9F, FontStyle.Bold) }, 0, 5);
-            pGrid.Controls.Add(tagStrip, 1, 5);
-            pGrid.SetColumnSpan(tagStrip, 5);
+            tagPreviewBar.Controls.Add(tagStrip);
 
             // Manual Override Strip (allows manual H, L, W, T, Gap, Trunnion Q on ANY standard; 0 = PDF Table Auto)
             var ovrBar = new FlowLayoutPanel
@@ -757,6 +803,7 @@ namespace VfrPipeSupport.UI
             ovrBar.Controls.Add(_chkFast3DModel);
 
             grpParams.Controls.Add(ovrBar);
+            grpParams.Controls.Add(tagPreviewBar);
             grpParams.Controls.Add(pGrid);
 
             // --- Group 3: Live Engineering Drawing & Script Preview ---
@@ -1568,8 +1615,8 @@ namespace VfrPipeSupport.UI
                 var mtoPreview = SupportMtoEngine.ExtractFromBuild(req, res, "Preview");
 
                 _lblStdInfo.Text = string.Format(CultureInfo.InvariantCulture,
-                    "Pg.{0} | {1} ({2}) | Member: {3} | Trunnion: {4} | Est. Steel: {5:0.0} kg\r\nELEV \"E\" ({6})={7:0}mm | ELEV \"F\"={8:0}mm (H={9:0}mm) | Az={10:0.#}° | Slope={11:0.#}° | Matl: {12}",
-                    _selectedStd.SheetPage, _selectedStd.Code, _selectedStd.PipeSizeRange,
+                    "TAG: [ {0} ]  |  Pg.{1} | {2} ({3}) | Member: {4} | Trunnion: {5} | Est. Steel: {6:0.0} kg\r\nELEV \"E\" ({7})={8:0}mm | ELEV \"F\"={9:0}mm (H={10:0}mm) | Az={11:0.#}° | Slope={12:0.#}° | Matl: {13}",
+                    res.SupportTag, _selectedStd.SheetPage, _selectedStd.Code, _selectedStd.PipeSizeRange,
                     memberText, trunText, mtoPreview.TotalSteelWeightKg,
                     clH ? "CL" : "BOP", elevE, elevF, effH,
                     req.Pipe.PlanAzimuthDeg, req.Pipe.SlopeDeg, _selectedStd.MaterialSummary);

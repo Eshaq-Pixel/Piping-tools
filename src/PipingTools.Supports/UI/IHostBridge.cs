@@ -39,6 +39,7 @@ namespace VfrPipeSupport.UI
         void StartInteractiveSupportEditPick(VfrPipeSupport.Core.Data.StandardSupportRepository repo, out string statusMessage);
         void CancelSupportEditPick();
         bool DeleteSelectedSupportOrAtta(out string deletedTag, out string statusMessage);
+        bool RepairNullSprefAttas(out string statusMessage);
         bool Set3DSupportTagsVisible(bool visible, string targetZone, out string statusMessage);
     }
 
