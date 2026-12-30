@@ -601,8 +601,11 @@ namespace PipingIso.Revit
             }
             catch (Exception ex)
             {
-                message = ex.Message;
-                TaskDialog.Show("Piping Tools — IFC Piping Plan Error", ex.Message);
+                string detail = string.IsNullOrWhiteSpace(ex.Message)
+                    ? ex.ToString()
+                    : (ex.GetType().Name + ": " + ex.Message + "\r\n\r\n" + ex.StackTrace);
+                message = detail;
+                TaskDialog.Show("Piping Tools — IFC Piping Plan Error", detail);
                 return Result.Failed;
             }
         }

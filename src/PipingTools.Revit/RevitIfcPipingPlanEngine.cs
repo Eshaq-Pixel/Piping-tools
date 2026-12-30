@@ -157,12 +157,19 @@ namespace PipingIso.Revit
             foreach (Element el in elems)
             {
                 if (el == null) continue;
-                var desc = TryBuildDescriptorFromRevitElement(el, toHostTransform, isFromLink, sourceLabel, geomOpts);
-                if (desc == null) continue;
+                try
+                {
+                    var desc = TryBuildDescriptorFromRevitElement(el, toHostTransform, isFromLink, sourceLabel, geomOpts);
+                    if (desc == null) continue;
 
-                summary.Runs.Add(desc);
-                if (isFromLink) summary.LinkedIfcElementCount++;
-                else summary.LocalIfcOrPipeCount++;
+                    summary.Runs.Add(desc);
+                    if (isFromLink) summary.LinkedIfcElementCount++;
+                    else summary.LocalIfcOrPipeCount++;
+                }
+                catch
+                {
+                    // Skip any malformed IFC geometry element cleanly without interrupting scan
+                }
             }
         }
 
@@ -344,45 +351,58 @@ namespace PipingIso.Revit
                     if (sym != null)
                         ScanGeometryForCylinders(sym, xf, ref bestScore, ref bestP0, ref bestP1, ref bestDiaMm);
                 }
-                else if (obj is Solid solid && solid.Volume > 1e-6)
+                else if (obj is Solid solid)
                 {
-                    foreach (Face f in solid.Faces)
+                    FaceArray faces = null;
+                    try { faces = solid.Faces; } catch { }
+                    if (faces == null || faces.IsEmpty) continue;
+
+                    foreach (Face f in faces)
                     {
                         if (f is CylindricalFace cf)
                         {
-                            double radFt = cf.get_Radius(0).GetLength();
-                            if (radFt < 0.02 || radFt > 4.0) continue; // 12mm .. 2400mm OD
-
-                            XYZ axis = xf.OfVector(cf.Axis).Normalize();
-                            XYZ origin = xf.OfPoint(cf.Origin);
-
-                            // Project all edge tessellation points of this cylindrical face onto its axis
-                            double minT = double.MaxValue, maxT = double.MinValue;
-                            foreach (EdgeArray loop in cf.EdgeLoops)
+                            try
                             {
-                                foreach (Edge edge in loop)
+                                double radFt = cf.get_Radius(0).GetLength();
+                                if (radFt < 0.02 || radFt > 4.0) continue; // 12mm .. 2400mm OD
+
+                                XYZ axis = xf.OfVector(cf.Axis).Normalize();
+                                XYZ origin = xf.OfPoint(cf.Origin);
+
+                                // Project all edge tessellation points of this cylindrical face onto its axis
+                                double minT = double.MaxValue, maxT = double.MinValue;
+                                foreach (EdgeArray loop in cf.EdgeLoops)
                                 {
-                                    foreach (XYZ pt in edge.Tessellate())
+                                    foreach (Edge edge in loop)
                                     {
-                                        XYZ wp = xf.OfPoint(pt);
-                                        double t = (wp - origin).DotProduct(axis);
-                                        if (t < minT) minT = t;
-                                        if (t > maxT) maxT = t;
+                                        IList<XYZ> pts = null;
+                                        try { pts = edge.Tessellate(); } catch { }
+                                        if (pts == null) continue;
+                                        foreach (XYZ pt in pts)
+                                        {
+                                            XYZ wp = xf.OfPoint(pt);
+                                            double t = (wp - origin).DotProduct(axis);
+                                            if (t < minT) minT = t;
+                                            if (t > maxT) maxT = t;
+                                        }
+                                    }
+                                }
+
+                                if (maxT > minT + 0.05)
+                                {
+                                    double lenFt = maxT - minT;
+                                    double score = lenFt * radFt;
+                                    if (score > bestScore)
+                                    {
+                                        bestScore = score;
+                                        bestP0 = origin + axis * minT;
+                                        bestP1 = origin + axis * maxT;
+                                        bestDiaMm = 2.0 * radFt * MmPerFt;
                                     }
                                 }
                             }
-
-                            if (maxT > minT + 0.05)
+                            catch
                             {
-                                double lenFt = maxT - minT;
-                                double score = lenFt * radFt;
-                                if (score > bestScore)
-                                {
-                                    bestScore = score;
-                                    bestP0 = origin + axis * minT;
-                                    bestP1 = origin + axis * maxT;
-                                    bestDiaMm = 2.0 * radFt * MmPerFt;
-                                }
                             }
                         }
                     }
