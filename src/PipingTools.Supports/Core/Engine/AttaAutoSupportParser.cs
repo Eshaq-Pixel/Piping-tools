@@ -90,8 +90,15 @@ namespace VfrPipeSupport.Core.Engine
     public static class AttaAutoSupportParser
     {
         private static readonly Regex RxHeightH = new Regex(@"\bH\s*=?\s*(\d{2,4}(?:\.\d+)?)\s*(?:mm)?\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        // Handles ALL real-world VFR P0206 PDMS ATTA tags:
+        //   GS6A-4-100-003
+        //   RF7F-12"-53-00
+        //   GS6B-12"-53-00
+        //   RS27A-6"-53-00
+        //   DS6-4"-53-K-00
+        //   S1-6-204-001K-b
         private static readonly Regex RxVfrFullTag = new Regex(
-            @"^([A-Z]{1,3}\d{1,2})([A-D])?-(\d+(?:[./]\d+)?|\d+-\d+/\d+)-(\d{2,4})-(\d{2,4})([A-Z])?(?:-([a-d]))?(?:-(L))?(?:-(P))?",
+            @"^([A-Z]{1,3}\d{1,2})([A-Z])?-(\d+(?:[./]\d+)?|\d+-\d+/\d+)""?-(\d{1,4})(?:-([A-Z]))?-(\d{1,4})([A-Z])?(?:-([a-e]))?(?:-(L))?(?:-(P))?",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex RxPipeNps = new Regex(@"(?:^|[/\-_\s])(\d+(?:[./]\d+)?)\s*(?:""|IN\b)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex RxIfcAttaDesc = new Regex(
@@ -146,7 +153,7 @@ namespace VfrPipeSupport.Core.Engine
                 return cmp != 0 ? cmp : string.Compare(a, b, StringComparison.OrdinalIgnoreCase);
             });
 
-            // 1. Try strict full VFR tag match (e.g. GS6A-4-100-003 or S1-6-204-001K-b)
+            // 1. Try strict full VFR tag match (e.g. GS6A-4-100-003, RF7F-12"-53-00, DS6-4"-53-K-00, S1-6-204-001K-b)
             string firstToken = ExtractPrimaryToken(rawTag);
             Match mFull = RxVfrFullTag.Match(firstToken);
             if (mFull.Success)
@@ -163,17 +170,21 @@ namespace VfrPipeSupport.Core.Engine
                     if (!string.IsNullOrEmpty(npsFromTag))
                         spec.NpsSize = npsFromTag;
                     spec.AreaNo = mFull.Groups[4].Value;
-                    spec.SerialNo = mFull.Groups[5].Value;
-                    if (!string.IsNullOrEmpty(mFull.Groups[6].Value))
-                        spec.MaterialCode = mFull.Groups[6].Value.ToUpperInvariant();
-                    if (!string.IsNullOrEmpty(mFull.Groups[7].Value))
-                        spec.ShoeHeightCode = mFull.Groups[7].Value.ToLowerInvariant();
+                    string matBefore = mFull.Groups[5].Value;
+                    spec.SerialNo = mFull.Groups[6].Value;
+                    string matAfter = mFull.Groups[7].Value;
+                    if (!string.IsNullOrEmpty(matBefore))
+                        spec.MaterialCode = matBefore.ToUpperInvariant();
+                    else if (!string.IsNullOrEmpty(matAfter))
+                        spec.MaterialCode = matAfter.ToUpperInvariant();
+                    if (!string.IsNullOrEmpty(mFull.Groups[8].Value))
+                        spec.ShoeHeightCode = mFull.Groups[8].Value.ToLowerInvariant();
                     spec.IsRecognized = true;
                     spec.ParseNote = "تشخیص کامل از کد استاندارد VFR";
                 }
             }
 
-            // 2. Flexible token / prefix search across STEX, AttaName & Description (handles GS6A, AS8, S1-004, SUPP-RF7B, etc.)
+            // 2. Flexible token / prefix search across STEX, AttaName & Description (handles GS6A, RF7F, RS27A, AS8, S1-004, SUPP-RF7B, etc.)
             if (!spec.IsRecognized)
             {
                 string upperAll = allText.ToUpperInvariant();
@@ -197,7 +208,7 @@ namespace VfrPipeSupport.Core.Engine
                         if (tk.Length == code.Length + 1 && tk.StartsWith(code, StringComparison.OrdinalIgnoreCase))
                         {
                             char sub = tk[code.Length];
-                            if (sub >= 'A' && sub <= 'D')
+                            if (IsValidSubTypeLetter(sub))
                             {
                                 SupportStandardDef def = repo.GetByCode(code);
                                 spec.StandardCode = def.Code;
@@ -431,6 +442,13 @@ namespace VfrPipeSupport.Core.Engine
                 PipeDir = dir
             };
             return true;
+        }
+
+        private static bool IsValidSubTypeLetter(char sub)
+        {
+            char u = char.ToUpperInvariant(sub);
+            return u == 'A' || u == 'B' || u == 'C' || u == 'D' || u == 'E' ||
+                   u == 'F' || u == 'G' || u == 'P' || u == 'R' || u == 'S' || u == 'T';
         }
 
         private static string DefaultSubType(SupportStandardDef def)

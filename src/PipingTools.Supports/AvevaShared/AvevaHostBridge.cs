@@ -2053,8 +2053,8 @@ namespace VfrPipeSupport.Aveva
                 sb.AppendLine("!saved = !!CE");
                 sb.AppendLine("!out = object ARRAY()");
 
-                // 1. Collect existing Support STRU names in targetSupportZone so we flag AlreadyHasSupport cleanly
-                sb.AppendLine("!existingStrus = object ARRAY()");
+                // 1. Collect existing Support STRUs (pos + standard code) in targetSupportZone so combined supports (e.g. RF7F + GS6B at same point) are NOT blocked
+                sb.AppendLine("!existingPos = object ARRAY()");
                 if (!string.IsNullOrEmpty(cleanSupZone))
                 {
                     sb.AppendFormat("{0}\r\n", cleanSupZone);
@@ -2069,13 +2069,15 @@ namespace VfrPipeSupport.Aveva
                     sb.AppendLine("    HANDLE ANY");
                     sb.AppendLine("      SKIP");
                     sb.AppendLine("    ENDHANDLE");
-                    sb.AppendLine("    !sn = !sd.NAME.AFTER('/').UPCASE()");
+                    sb.AppendLine("    !sDesc = ''");
+                    sb.AppendLine("    !sDesc = !sd.DESC");
+                    sb.AppendLine("    HANDLE ANY");
+                    sb.AppendLine("    ENDHANDLE");
+                    sb.AppendLine("    !sp = !sd.POSITION.WRT(WORLD)");
                     sb.AppendLine("    HANDLE ANY");
                     sb.AppendLine("      SKIP");
                     sb.AppendLine("    ENDHANDLE");
-                    sb.AppendLine("    IF (!sn.LENGTH() GT 0) THEN");
-                    sb.AppendLine("      !existingStrus.append(!sn)");
-                    sb.AppendLine("    ENDIF");
+                    sb.AppendLine("    !out.append('EXSTRU~' + !sd.NAME + '~' + !sDesc + '~' + !sp.EAST.STRING() + '~' + !sp.NORTH.STRING() + '~' + !sp.UP.STRING())");
                     sb.AppendLine("  ENDDO");
                     sb.AppendLine("ENDHANDLE");
                 }
@@ -2188,12 +2190,7 @@ namespace VfrPipeSupport.Aveva
                 sb.AppendLine("    !dy = 0");
                 sb.AppendLine("    !dz = 0");
                 sb.AppendLine("  ENDHANDLE");
-                sb.AppendLine("  !hasDup = '0'");
-                sb.AppendLine("  !stUp = !aStex.UPCASE().TRIM()");
-                sb.AppendLine("  IF (!stUp.LENGTH() GT 0 AND !existingStrus.FIND(!stUp).SIZE() GT 0) THEN");
-                sb.AppendLine("    !hasDup = '1'");
-                sb.AppendLine("  ENDIF");
-                sb.AppendLine("  !line = !aRef + '~' + !aName + '~' + !aStex + '~' + !aDesc + '~' + !piName + '~' + !brName + '~' + !pSpec + '~' + !bore.STRING() + '~' + !pos.EAST.STRING() + '~' + !pos.NORTH.STRING() + '~' + !pos.UP.STRING() + '~' + !dx.STRING() + '~' + !dy.STRING() + '~' + !dz.STRING() + '~' + !hasDup");
+                sb.AppendLine("  !line = !aRef + '~' + !aName + '~' + !aStex + '~' + !aDesc + '~' + !piName + '~' + !brName + '~' + !pSpec + '~' + !bore.STRING() + '~' + !pos.EAST.STRING() + '~' + !pos.NORTH.STRING() + '~' + !pos.UP.STRING() + '~' + !dx.STRING() + '~' + !dy.STRING() + '~' + !dz.STRING() + '~0'");
                 sb.AppendLine("  !out.append(!line)");
                 sb.AppendLine("ENDDO");
 
@@ -2216,23 +2213,71 @@ namespace VfrPipeSupport.Aveva
 
                 if (File.Exists(outPath))
                 {
+                    var existingStrus = new List<KeyValuePair<string, Vector3D>>();
                     foreach (string raw in File.ReadAllLines(outPath))
                     {
                         string ln = raw.Trim();
                         if (string.IsNullOrEmpty(ln)) continue;
                         string[] tk = ln.Split('~');
+
+                        if (tk[0] == "EXSTRU" && tk.Length >= 6)
+                        {
+                            string sName = tk[1].Trim().TrimStart('/');
+                            string sDesc = tk[2].Trim();
+                            string keyStr = (sName + " " + sDesc).ToUpperInvariant();
+                            var sp = new Vector3D(
+                                ParseDistanceMm(tk[3], 0.0),
+                                ParseDistanceMm(tk[4], 0.0),
+                                ParseDistanceMm(tk[5], 0.0));
+                            existingStrus.Add(new KeyValuePair<string, Vector3D>(keyStr, sp));
+                            continue;
+                        }
+
                         if (tk.Length < 15) continue;
 
-                        double bore = ParseSafeDouble(tk[7], 100.0);
+                        double bore = ParseDistanceMm(tk[7], 100.0);
                         PipeSizeInfo sz = PipeSizeTable.FromBoreMm(bore);
                         string pSpec = tk[6].Trim();
                         string pipeNm = tk[4].Trim();
+                        var posMm = new Vector3D(
+                            ParseDistanceMm(tk[8], 0.0),
+                            ParseDistanceMm(tk[9], 0.0),
+                            ParseDistanceMm(tk[10], 0.0));
+                        var dirVec = new Vector3D(
+                            ParseDouble(tk[11], 1.0),
+                            ParseDouble(tk[12], 0.0),
+                            ParseDouble(tk[13], 0.0));
+                        if (dirVec.Length < 1e-4) dirVec = new Vector3D(1, 0, 0);
+                        else dirVec = dirVec.Normalize();
+
+                        string stex = tk[2].Trim();
+                        string stexUpper = stex.ToUpperInvariant();
+                        string codePrefix = stexUpper.Split(new[] { '-', ' ', '_' }, StringSplitOptions.RemoveEmptyEntries).Length > 0
+                            ? stexUpper.Split(new[] { '-', ' ', '_' }, StringSplitOptions.RemoveEmptyEntries)[0]
+                            : "";
+
+                        // Check if a support with the SAME standard code already sits within 800mm vertically / 150mm horizontally of this ATTA
+                        bool alreadyExists = false;
+                        for (int ei = 0; ei < existingStrus.Count; ei++)
+                        {
+                            Vector3D ep = existingStrus[ei].Value;
+                            double dxy = Math.Sqrt((ep.X - posMm.X) * (ep.X - posMm.X) + (ep.Y - posMm.Y) * (ep.Y - posMm.Y));
+                            double dz = Math.Abs(ep.Z - posMm.Z);
+                            if (dxy <= 150.0 && dz <= 800.0)
+                            {
+                                if (string.IsNullOrEmpty(codePrefix) || existingStrus[ei].Key.IndexOf(codePrefix, StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    alreadyExists = true;
+                                    break;
+                                }
+                            }
+                        }
 
                         var item = new ScannedAttaSupportItem
                         {
                             AttaRef = tk[0].Trim(),
                             AttaName = tk[1].Trim(),
-                            Stex = tk[2].Trim(),
+                            Stex = stex,
                             Description = tk[3].Trim(),
                             PipeName = pipeNm,
                             BranchName = tk[5].Trim(),
@@ -2240,15 +2285,9 @@ namespace VfrPipeSupport.Aveva
                             NominalBoreMm = bore,
                             NpsSize = sz.Nps,
                             PipeOdMm = sz.OdMm,
-                            PositionMm = new Vector3D(
-                                ParseSafeDouble(tk[8], 0.0),
-                                ParseSafeDouble(tk[9], 0.0),
-                                ParseSafeDouble(tk[10], 0.0)),
-                            PipeDir = new Vector3D(
-                                ParseSafeDouble(tk[11], 1.0),
-                                ParseSafeDouble(tk[12], 0.0),
-                                ParseSafeDouble(tk[13], 0.0)).Normalize(),
-                            AlreadyHasSupport = (tk[14].Trim() == "1")
+                            PositionMm = posMm,
+                            PipeDir = dirVec,
+                            AlreadyHasSupport = alreadyExists
                         };
                         results.Add(item);
                     }
@@ -2263,13 +2302,17 @@ namespace VfrPipeSupport.Aveva
             return results;
         }
 
-        private static double ParseSafeDouble(string s, double defVal)
+        private static double ParseDistanceMm(string s, double defVal)
         {
             if (string.IsNullOrEmpty(s)) return defVal;
-            double v;
-            if (double.TryParse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out v))
-                return v;
-            return defVal;
+            string raw = s.Trim();
+            bool isInch = (raw.IndexOf("inch", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                           raw.EndsWith("in", StringComparison.OrdinalIgnoreCase) ||
+                           raw.EndsWith("\"")) &&
+                          raw.IndexOf("mm", StringComparison.OrdinalIgnoreCase) < 0;
+            double v = ParseDouble(raw, double.NaN);
+            if (double.IsNaN(v)) return defVal;
+            return isInch ? (v * 25.4) : v;
         }
 
         #endregion

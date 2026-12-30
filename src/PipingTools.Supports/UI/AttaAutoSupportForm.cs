@@ -187,15 +187,16 @@ namespace VfrPipeSupport.UI
                 Font = new Font("Segoe UI", 8.6F, FontStyle.Bold)
             };
 
-            _grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "ColSel", HeaderText = "ساخت", FillWeight = 6 });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColTag", HeaderText = "تگ ATTA (STEX)", FillWeight = 18 });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColStd", HeaderText = "تیپ (قابل ویرایش)", FillWeight = 10 });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColSub", HeaderText = "زیرتیپ", FillWeight = 7 });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColNps", HeaderText = "سایز", FillWeight = 7, ReadOnly = true });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColH", HeaderText = "ارتفاع H (mm)", FillWeight = 10 });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColRot", HeaderText = "چرخش (°)", FillWeight = 8 });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColLine", HeaderText = "شماره خط (PIPE)", FillWeight = 18, ReadOnly = true });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColNote", HeaderText = "وضعیت تشخیص", FillWeight = 16, ReadOnly = true });
+            _grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "ColSel", HeaderText = "ساخت", FillWeight = 5 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColTag", HeaderText = "تگ ATTA (STEX)", FillWeight = 16 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColStd", HeaderText = "تیپ", FillWeight = 8 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColSub", HeaderText = "زیرتیپ", FillWeight = 6 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColNps", HeaderText = "سایز", FillWeight = 6, ReadOnly = true });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColH", HeaderText = "ارتفاع H", FillWeight = 8 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColRot", HeaderText = "چرخش °", FillWeight = 7 });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColLine", HeaderText = "شماره خط (PIPE)", FillWeight = 15, ReadOnly = true });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColPos", HeaderText = "مختصات E, N, U (m)", FillWeight = 16, ReadOnly = true });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColNote", HeaderText = "وضعیت تشخیص", FillWeight = 13, ReadOnly = true });
 
             _grid.CurrentCellDirtyStateChanged += (s, e) =>
             {
@@ -276,6 +277,9 @@ namespace VfrPipeSupport.UI
                     if (parsed.IsRecognized) recognized++;
                     _rows.Add(parsed);
 
+                    string posStr = string.Format(CultureInfo.InvariantCulture,
+                        "E={0:0.00}, N={1:0.00}, U={2:0.00}",
+                        a.PositionMm.X / 1000.0, a.PositionMm.Y / 1000.0, a.PositionMm.Z / 1000.0);
                     int idx = _grid.Rows.Add(
                         parsed.Selected,
                         parsed.SupportTag,
@@ -285,6 +289,7 @@ namespace VfrPipeSupport.UI
                         parsed.HeightHMm.ToString("0", CultureInfo.InvariantCulture),
                         parsed.RotationDeg.ToString("0", CultureInfo.InvariantCulture),
                         a.PipeName,
+                        posStr,
                         parsed.ParseNote);
                     _grid.Rows[idx].Tag = parsed;
                     if (!parsed.IsRecognized)
@@ -362,9 +367,24 @@ namespace VfrPipeSupport.UI
             Cursor = Cursors.WaitCursor;
             try
             {
+                var usedBatchTags = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                 for (int i = 0; i < toBuild.Count; i++)
                 {
                     var spec = toBuild[i];
+                    // Ensure unique PDMS STRU name when multiple ATTAs share the same generic tag (e.g. RF7F-12"-53-00)
+                    string baseTag = string.IsNullOrEmpty(spec.SupportTag) ? (spec.StandardCode + "-" + (i + 1)) : spec.SupportTag.Trim();
+                    int dupIdx;
+                    if (usedBatchTags.TryGetValue(baseTag, out dupIdx))
+                    {
+                        dupIdx++;
+                        usedBatchTags[baseTag] = dupIdx;
+                        spec.SupportTag = baseTag + "-" + dupIdx.ToString("00", CultureInfo.InvariantCulture);
+                    }
+                    else
+                    {
+                        usedBatchTags[baseTag] = 1;
+                    }
+
                     _lblStatus.Text = string.Format("در حال ساخت ساپورت {0} از {1}: {2} ({3})...", i + 1, toBuild.Count, spec.SupportTag, spec.StandardCode);
                     Application.DoEvents();
 

@@ -40,8 +40,7 @@ namespace PipingIso.Revit
             if (hostDoc == null) return outRes;
 
             var repo = new StandardSupportRepository();
-            var existingTags = CollectExistingSupportTags(hostDoc);
-            var existingPointsMm = CollectExistingSupportPointsMm(hostDoc);
+            var existingSupports = CollectExistingSupports(hostDoc);
 
             // Resolve which document(s) + transforms to scan
             var targets = new List<Tuple<Document, Transform, string>>();
@@ -201,11 +200,10 @@ namespace PipingIso.Revit
                         // Parse against all 119 VFR standards
                         ParsedAttaSupportSpec spec = AttaAutoSupportParser.ParseAtta(repo, atta, defaultHeightHMm, serialCounter);
 
-                        // Duplicate check against existing Revit VFR supports (by tag OR exact 3D position within 50mm)
-                        bool dupByTag = !string.IsNullOrEmpty(spec.SupportTag) &&
-                                        existingTags.Contains(spec.SupportTag.Trim().ToUpperInvariant());
-                        bool dupByPos = HasExistingSupportNear(existingPointsMm, hostPosMm, 50.0);
-                        if (dupByTag || dupByPos)
+                        // Duplicate check against existing Revit VFR supports:
+                        // Match by (same 3D position within 80mm AND same StandardCode) so combined supports (e.g. RF7F + GS6B at same point) BOTH build!
+                        bool alreadyExists = HasExistingSupportMatch(existingSupports, hostPosMm, spec.StandardCode, 80.0);
+                        if (alreadyExists)
                         {
                             atta.AlreadyHasSupport = true;
                             spec.Selected = false;
@@ -415,44 +413,37 @@ namespace PipingIso.Revit
             return Math.Sqrt(ex * ex + ey * ey + ez * ez);
         }
 
-        private static HashSet<string> CollectExistingSupportTags(Document doc)
+        private static List<Tuple<string, Vector3D>> CollectExistingSupports(Document doc)
         {
-            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (Element el in new FilteredElementCollector(doc)
-                .OfCategory(BuiltInCategory.OST_PipeAccessory)
-                .WhereElementIsNotElementType())
-            {
-                if (!RevitFamilyEngine.IsVfrSupportElement(el)) continue;
-                string tag = ReadBestStringParam(el, RevitFamilyEngine.P_SupportTag, "Mark");
-                if (!string.IsNullOrEmpty(tag)) set.Add(tag.Trim().ToUpperInvariant());
-            }
-            return set;
-        }
-
-        private static List<Vector3D> CollectExistingSupportPointsMm(Document doc)
-        {
-            var pts = new List<Vector3D>();
+            var list = new List<Tuple<string, Vector3D>>();
             foreach (Element el in new FilteredElementCollector(doc)
                 .OfCategory(BuiltInCategory.OST_PipeAccessory)
                 .WhereElementIsNotElementType())
             {
                 if (!RevitFamilyEngine.IsVfrSupportElement(el)) continue;
                 XYZ c = GetElementCenterFt(el);
-                if (c != null)
-                    pts.Add(new Vector3D(c.X * MmPerFt, c.Y * MmPerFt, c.Z * MmPerFt));
+                if (c == null) continue;
+                string std = ReadBestStringParam(el, RevitFamilyEngine.P_StandardCode, RevitFamilyEngine.P_SupportTag, "Mark").ToUpperInvariant();
+                list.Add(Tuple.Create(std, new Vector3D(c.X * MmPerFt, c.Y * MmPerFt, c.Z * MmPerFt)));
             }
-            return pts;
+            return list;
         }
 
-        private static bool HasExistingSupportNear(List<Vector3D> pts, Vector3D target, double tolMm)
+        private static bool HasExistingSupportMatch(List<Tuple<string, Vector3D>> existing, Vector3D target, string stdCode, double tolMm)
         {
             double tol2 = tolMm * tolMm;
-            for (int i = 0; i < pts.Count; i++)
+            string codeUp = (stdCode ?? "").Trim().ToUpperInvariant();
+            for (int i = 0; i < existing.Count; i++)
             {
-                double dx = pts[i].X - target.X;
-                double dy = pts[i].Y - target.Y;
-                double dz = pts[i].Z - target.Z;
-                if (dx * dx + dy * dy + dz * dz <= tol2) return true;
+                Vector3D p = existing[i].Item2;
+                double dx = p.X - target.X;
+                double dy = p.Y - target.Y;
+                double dz = p.Z - target.Z;
+                if (dx * dx + dy * dy + dz * dz <= tol2)
+                {
+                    if (string.IsNullOrEmpty(codeUp) || existing[i].Item1.IndexOf(codeUp, StringComparison.OrdinalIgnoreCase) >= 0)
+                        return true;
+                }
             }
             return false;
         }

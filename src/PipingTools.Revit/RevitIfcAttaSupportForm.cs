@@ -228,7 +228,7 @@ namespace PipingIso.Revit
                 FillWeight = 46,
                 FlatStyle = FlatStyle.Flat
             };
-            colSub.Items.AddRange("A", "B", "C", "D");
+            colSub.Items.AddRange("A", "B", "C", "D", "E", "F", "G", "P", "R", "S", "T");
             _grid.Columns.Add(colSub);
 
             _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ColNps", HeaderText = "سایز", FillWeight = 50 });
@@ -347,7 +347,9 @@ namespace PipingIso.Revit
                 var sp = _specs[i];
                 var src = sp.SourceAtta ?? new ScannedAttaSupportItem();
                 string stdVal = _allStdCodes.Contains(sp.StandardCode) ? sp.StandardCode : "S1";
-                string subVal = (sp.SubType == "B" || sp.SubType == "C" || sp.SubType == "D") ? sp.SubType : "A";
+                string subVal = !string.IsNullOrEmpty(sp.SubType) && "ABCDEFGPRST".IndexOf(sp.SubType[0]) >= 0
+                    ? sp.SubType[0].ToString()
+                    : "A";
                 string posTxt = string.Format(CultureInfo.InvariantCulture,
                     "X={0:0.00}, Y={1:0.00}, Z={2:0.00}",
                     src.PositionMm.X / 1000.0, src.PositionMm.Y / 1000.0, src.PositionMm.Z / 1000.0);

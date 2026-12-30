@@ -792,6 +792,22 @@ namespace PipingTools.Tests
                 Assert(p3.IsRecognized && p3.StandardCode == "AS8" && p3.SubType == "B" && Math.Abs(p3.HeightHMm - 750.0) < 0.1,
                     $"AttaAutoSupportParser parses shorthand 'AS8B H=750' (Std={p3.StandardCode}, Sub={p3.SubType}, H={p3.HeightHMm}mm)");
 
+                // 10a2. Real plant PDMS ATTA tags with quote NPS, subtype F, material-before-serial (-K-00), and non-support comments
+                var aPlantRf7 = new ScannedAttaSupportItem { Stex = "RF7F-12\"-53-00", PipeName = "/12\"-CWS-002-53-A1P-N", NominalBoreMm = 300.0, PositionMm = new Vector3D(1932075.494, 258599.002, 1473601.725), PipeDir = new Vector3D(0.2346, 0.9721, 0) };
+                var pPlantRf7 = AttaAutoSupportParser.ParseAtta(attaRepo, aPlantRf7, 500.0, 4);
+                Assert(pPlantRf7.IsRecognized && pPlantRf7.StandardCode == "RF7" && pPlantRf7.SubType == "F" && pPlantRf7.NpsSize == "12\"" && pPlantRf7.AreaNo == "53",
+                    $"Real plant tag RF7F-12\"-53-00 parsed cleanly (Std={pPlantRf7.StandardCode}, Sub={pPlantRf7.SubType}, NPS={pPlantRf7.NpsSize})");
+
+                var aPlantDs6 = new ScannedAttaSupportItem { Stex = "DS6-4\"-53-K-00", PipeName = "/4\"-CWS-010-53-A1P-N", NominalBoreMm = 100.0, PositionMm = new Vector3D(1932715.238, 262095.865, 1476319.225), PipeDir = new Vector3D(0.2346, 0.9721, 0) };
+                var pPlantDs6 = AttaAutoSupportParser.ParseAtta(attaRepo, aPlantDs6, 500.0, 5);
+                Assert(pPlantDs6.IsRecognized && pPlantDs6.StandardCode == "DS6" && pPlantDs6.MaterialCode == "K" && pPlantDs6.NpsSize == "4\"",
+                    $"Real plant tag DS6-4\"-53-K-00 parsed cleanly (Std={pPlantDs6.StandardCode}, Mat={pPlantDs6.MaterialCode}, NPS={pPlantDs6.NpsSize})");
+
+                var aPlantDrain = new ScannedAttaSupportItem { Stex = "TO DRAIN", PipeName = "/12\"-CWS-002-53-A1P-N", NominalBoreMm = 20.0 };
+                var pPlantDrain = AttaAutoSupportParser.ParseAtta(attaRepo, aPlantDrain, 500.0, 6);
+                Assert(!pPlantDrain.IsRecognized && !pPlantDrain.Selected,
+                    "Non-support isometric comment ATTA ('TO DRAIN') is safely left unselected");
+
                 // 10b. IFC Export with Embedded ATTA Support Markers + Revit Roundtrip
                 string tmpRvmAtta = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "vfr_test_atta_" + Guid.NewGuid().ToString("N").Substring(0, 6) + ".rvm");
                 string tmpIfcAtta = System.IO.Path.ChangeExtension(tmpRvmAtta, ".ifc");
