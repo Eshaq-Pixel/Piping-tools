@@ -67,6 +67,8 @@ namespace VfrPipeSupport.Core.Engine
         public int GroupedPipeCount { get; set; }
         public string EquivalentSizeNote { get; set; }
         public string StructureHitNote { get; set; }
+        public bool HasRangeViolation { get; set; }
+        public string RangeViolationNote { get; set; }
         public string ParseNote { get; set; }
 
         public ParsedAttaSupportSpec()
@@ -87,6 +89,8 @@ namespace VfrPipeSupport.Core.Engine
             GroupedPipeCount = 1;
             EquivalentSizeNote = "";
             StructureHitNote = "";
+            HasRangeViolation = false;
+            RangeViolationNote = "";
             ParseNote = "";
         }
     }

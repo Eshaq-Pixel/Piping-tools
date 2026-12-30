@@ -879,7 +879,10 @@ namespace PipingTools.Tests
                     var smartOpts = new SmartAttaOptimizationOptions
                     {
                         GroupAdjacentParallelPipes = true,
-                        MaxClearPipeGapMm = 150.0,
+                        MaxClearPipeGapMm = 200.0,
+                        SinglePipeSideOverhangMm = 100.0,
+                        CrossBeamOverhangMm = 100.0,
+                        OptimizeSinglePipeCrossBeam = true,
                         AutoUpgradeWideTPostToPortal = false,
                         AutoCalculateHeightToStructure = true
                     };
@@ -889,10 +892,10 @@ namespace PipingTools.Tests
                     var guideSpec = optList.FirstOrDefault(x => x.StandardCode == "GS6");
 
                     Assert(optList.Count == 3 && smartSum.MultiPipeGroupsCreated == 1 && smartSum.IndividualFramesConsolidated == 3,
-                        $"SmartAttaSupportOptimizer consolidates ONLY 3 close pipes (<=15cm clear gap), leaving far pipe (>15cm) & GS6A guide separate (out={optList.Count})");
-                    Assert(farSpec != null && farSpec.GroupedPipeCount == 1,
-                        "Distant parallel pipe (>15cm clear gap) stays its own individual support");
-                    Assert(grpSpec != null && grpSpec.NpsSize == "12\"" && grpSpec.SpanAMm >= 850.0 && Math.Abs(grpSpec.SourceAtta.PositionMm.Y - 1234.0) < 1.0,
+                        $"SmartAttaSupportOptimizer consolidates ONLY 3 close pipes (<=20cm clear gap), leaving far pipe (>20cm) & GS6A guide separate (out={optList.Count})");
+                    Assert(farSpec != null && farSpec.GroupedPipeCount == 1 && Math.Abs(farSpec.SpanAMm - 320.0) <= 10.0,
+                        $"Single 4\" pipe support gets compact optimized SpanA = OD + 2x10cm = {farSpec?.SpanAMm:0}mm (no neighbor collision!)");
+                    Assert(grpSpec != null && grpSpec.NpsSize == "12\"" && grpSpec.SpanAMm >= 780.0 && Math.Abs(grpSpec.SourceAtta.PositionMm.Y - 1234.0) < 1.0,
                         $"Combined 3x4\" support gets equivalent size 12\", exact centered Y=1234mm, and crossbeam SpanA={grpSpec?.SpanAMm:0}mm");
                     double combinedBop = grpSpec != null ? (grpSpec.SourceAtta.PositionMm.Z - grpSpec.PipeOdMm * 0.5) : 0.0;
                     Assert(grpSpec != null && Math.Abs(combinedBop - expectedBop) < 0.5,
@@ -901,6 +904,19 @@ namespace PipingTools.Tests
                         $"Auto-Height H snaps accurately to STEP concrete deck /STEP-DECK-01 below (H={grpSpec?.HeightHMm:0}mm, ignoring lower floor at EL=0)");
                     Assert(guideSpec != null && guideSpec.GroupedPipeCount == 1,
                         "Pipe-local GS6A guide remains individual on its host pipe");
+
+                    // 10d. Verify Standard Range Compliance Audit & Exceedance Report (e.g. RF7 with H=2600mm > MaxH or huge equivalent size)
+                    var overRangeList = new List<ParsedAttaSupportSpec>
+                    {
+                        AttaAutoSupportParser.ParseAtta(attaRepo, new ScannedAttaSupportItem { Stex = "RF7F-10\"-53-01", PipeName = "/10\"-P-901", NominalBoreMm = 250, PositionMm = new Vector3D(5000, 1000, 4500), PipeDir = new Vector3D(1, 0, 0) }, 2600, 1),
+                        AttaAutoSupportParser.ParseAtta(attaRepo, new ScannedAttaSupportItem { Stex = "RF7F-10\"-53-02", PipeName = "/10\"-P-902", NominalBoreMm = 250, PositionMm = new Vector3D(5000, 1400, 4500), PipeDir = new Vector3D(1, 0, 0) }, 2600, 2)
+                    };
+                    var ovOpts = new SmartAttaOptimizationOptions { GroupAdjacentParallelPipes = true, MaxClearPipeGapMm = 200.0, AutoUpgradeWideTPostToPortal = false, AutoCalculateHeightToStructure = false };
+                    var ovRes = SmartAttaSupportOptimizer.Optimize(attaRepo, overRangeList, null, ovOpts, out SmartOptimizationSummary ovSum);
+                    string repTxt = SmartAttaSupportOptimizer.FormatRangeComplianceReportText(ovSum.RangeViolations);
+                    string repCsv = SmartAttaSupportOptimizer.FormatRangeComplianceReportCsv(ovSum.RangeViolations);
+                    Assert(ovSum.RangeViolations.Count >= 1 && ovRes[0].HasRangeViolation && repTxt.Contains("RF7") && repCsv.Contains("EngineeringRecommendation"),
+                        $"Standard Range Compliance Audit flags out-of-range combined RF7 support and generates full TXT & CSV reports ({ovSum.RangeViolations.Count} violation)");
                 }
             }
         }

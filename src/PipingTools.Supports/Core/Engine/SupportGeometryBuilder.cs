@@ -1289,8 +1289,8 @@ namespace VfrPipeSupport.Core.Engine
             SupportBuildRequest req, SupportDimensionRow dim, double pipeR)
         {
             // RF9 (Pg.87): Top C10 cross channel + 2x 16mm end stoppers + Hollow Pipe Column B + Base Plate + 4 beveled triangular ribs (FB 50x6)
-            double A = req.SpanA > 200 ? req.SpanA : 1000;
-            double H = req.HeightH > 200 ? req.HeightH : 1200;
+            double A = req.SpanA > 150 ? req.SpanA : 1000;
+            double H = req.HeightH > 150 ? req.HeightH : 1200;
             PipeSizeInfo colInfo = PipeSizeTable.FromNps(!string.IsNullOrEmpty(dim.TrunnionSize) ? dim.TrunnionSize : "4\"");
             double colOd = colInfo.OdMm;
             double bpThk = dim.T > 0 ? dim.T : 9.0;

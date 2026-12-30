@@ -25,6 +25,7 @@ namespace VfrPipeSupport.UI
         private readonly List<ParsedAttaSupportSpec> _rows = new List<ParsedAttaSupportSpec>();
         private List<ScannedAttaSupportItem> _cachedRawAttas = new List<ScannedAttaSupportItem>();
         private List<ScannedStructureSurface> _cachedStructures = new List<ScannedStructureSurface>();
+        private List<StandardRangeViolation> _lastViolations = new List<StandardRangeViolation>();
         private string _lastScanMsg = "";
 
         private ComboBox _cmbScope;
@@ -36,6 +37,7 @@ namespace VfrPipeSupport.UI
         private CheckBox _chkAutoHeight;
         private CheckBox _chkFallbackFloor;
         private NumericUpDown _numFallbackFloorM;
+        private Button _btnRangeReport;
         private DataGridView _grid;
         private Label _lblStatus;
         private Label _lblBadge;
@@ -199,7 +201,7 @@ namespace VfrPipeSupport.UI
                 Maximum = 100,
                 DecimalPlaces = 0,
                 Increment = 5,
-                Value = 15
+                Value = 20
             };
             _numMaxPipeGapCm.ValueChanged += (s, e) => ApplySmartOptimizationAndBind();
 
@@ -311,7 +313,19 @@ namespace VfrPipeSupport.UI
                     e.Graphics.DrawLine(p, 0, 0, footer.Width, 0);
             };
 
-            _lblStatus = new Label { Text = "آماده اسکن ATTAها از PDMS.", AutoSize = true, Location = new Point(14, 22), ForeColor = Color.FromArgb(51, 65, 85), Font = new Font("Segoe UI", 8.6F) };
+            _lblStatus = new Label { Text = "آماده اسکن ATTAها از PDMS.", AutoSize = true, Location = new Point(14, 22), ForeColor = Color.FromArgb(51, 65, 85), Font = new Font("Segoe UI", 8.4F) };
+
+            _btnRangeReport = new Button
+            {
+                Text = "گزارش رنج استاندارد (0)",
+                Location = new Point(footer.Width - 586, 12),
+                Width = 188,
+                Height = 40,
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold)
+            };
+            VfrBrandingBar.StyleSecondaryButton(_btnRangeReport);
+            _btnRangeReport.Click += (s, e) => ShowRangeComplianceReportDialog();
 
             var btnBuild = new Button
             {
@@ -336,7 +350,7 @@ namespace VfrPipeSupport.UI
             VfrBrandingBar.StyleSecondaryButton(btnClose);
             btnClose.Click += (s, e) => Close();
 
-            footer.Controls.AddRange(new Control[] { _lblStatus, btnBuild, btnClose });
+            footer.Controls.AddRange(new Control[] { _lblStatus, _btnRangeReport, btnBuild, btnClose });
 
             var sponsorBar = VfrBrandingBar.CreateSponsorFooterBar();
 
@@ -411,7 +425,10 @@ namespace VfrPipeSupport.UI
             var smartOpts = new SmartAttaOptimizationOptions
             {
                 GroupAdjacentParallelPipes = _chkGroupParallel != null && _chkGroupParallel.Checked,
-                MaxClearPipeGapMm = _numMaxPipeGapCm != null ? ((double)_numMaxPipeGapCm.Value * 10.0) : 150.0,
+                MaxClearPipeGapMm = _numMaxPipeGapCm != null ? ((double)_numMaxPipeGapCm.Value * 10.0) : 200.0,
+                SinglePipeSideOverhangMm = 100.0,
+                CrossBeamOverhangMm = 100.0,
+                OptimizeSinglePipeCrossBeam = true,
                 AutoUpgradeWideTPostToPortal = _chkAutoPortal != null && _chkAutoPortal.Checked,
                 AutoCalculateHeightToStructure = _chkAutoHeight != null && _chkAutoHeight.Checked,
                 UseFallbackFloorElevation = _chkFallbackFloor != null && _chkFallbackFloor.Checked,
@@ -420,6 +437,7 @@ namespace VfrPipeSupport.UI
 
             SmartOptimizationSummary smartSum;
             var optimized = SmartAttaSupportOptimizer.Optimize(_repo, rawParsed, _cachedStructures, smartOpts, out smartSum);
+            _lastViolations = smartSum.RangeViolations;
 
             int recognized = 0;
             for (int i = 0; i < optimized.Count; i++)
@@ -448,7 +466,9 @@ namespace VfrPipeSupport.UI
                     parsed.ParseNote);
                 _grid.Rows[idx].Tag = parsed;
 
-                if (!parsed.IsRecognized)
+                if (parsed.HasRangeViolation)
+                    _grid.Rows[idx].DefaultCellStyle.BackColor = Color.FromArgb(254, 226, 226);
+                else if (!parsed.IsRecognized)
                     _grid.Rows[idx].DefaultCellStyle.BackColor = Color.FromArgb(254, 243, 199);
                 else if (a.AlreadyHasSupport)
                     _grid.Rows[idx].DefaultCellStyle.BackColor = Color.FromArgb(241, 245, 249);
@@ -458,13 +478,26 @@ namespace VfrPipeSupport.UI
                     _grid.Rows[idx].DefaultCellStyle.BackColor = Color.FromArgb(240, 253, 244);
             }
 
+            if (_btnRangeReport != null)
+            {
+                int vc = _lastViolations.Count;
+                _btnRangeReport.Text = vc > 0
+                    ? string.Format("⚠ گزارش خروج از رنج ({0})", vc)
+                    : "✓ کنترل رنج استاندارد (0)";
+                if (vc > 0)
+                    VfrBrandingBar.StyleModernButton(_btnRangeReport, Color.FromArgb(220, 38, 38), Color.White, true);
+                else
+                    VfrBrandingBar.StyleSecondaryButton(_btnRangeReport);
+            }
+
             _lblBadge.Text = string.Format("{0} / {1} Ready", recognized, _rows.Count);
             _lblStatus.Text = string.Format(
-                "{0} | تجمیع‌شده: {1} گروه ({2} لوله) | طول پایه خودکار تا سازه/کف: {3}",
+                "{0} | گروه: {1} ({2} لوله) | طول خودکار: {3} | خارج از رنج: {4}",
                 _lastScanMsg,
                 smartSum.MultiPipeGroupsCreated,
                 smartSum.IndividualFramesConsolidated,
-                smartSum.AutoHeightMatchedToStructureCount + smartSum.AutoHeightFallbackFloorCount);
+                smartSum.AutoHeightMatchedToStructureCount + smartSum.AutoHeightFallbackFloorCount,
+                _lastViolations.Count);
         }
 
         private void SetSelectionMode(bool select, bool onlyRecognizedAndNew)
@@ -577,8 +610,85 @@ namespace VfrPipeSupport.UI
             string summary = string.Format(
                 "ساخت خودکار ساپورت‌ها از روی ATTAها در {0} تکمیل شد:\r\n• ساپورت‌های ساخته‌شده: {1} عدد\r\n• خطا/ناموفق: {2} عدد\r\n• زون هدف: {3}",
                 _host.HostName, builtCount, failCount, targetZone);
+
+            if (_lastViolations != null && _lastViolations.Count > 0)
+            {
+                string autoPath = SaveComplianceReportAuto(_lastViolations);
+                summary += string.Format(
+                    "\r\n\r\n⚠ هشدار استاندارد: {0} ساپورت از رنج مجاز کاتالوگ (سایز / دهانه A / ارتفاع H) خارج شده است.\r\n• گزارش مهندسی ذخیره شد در:\r\n  {1}",
+                    _lastViolations.Count, autoPath);
+            }
+
             _lblStatus.Text = summary.Replace("\r\n", " | ");
-            MessageBox.Show(summary, "Auto-Build Supports from ATTA", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(summary, "Auto-Build Supports from ATTA", MessageBoxButtons.OK,
+                (_lastViolations != null && _lastViolations.Count > 0) ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+        }
+
+        private string SaveComplianceReportAuto(IList<StandardRangeViolation> violations)
+        {
+            try
+            {
+                string folder = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+                if (string.IsNullOrEmpty(folder) || !System.IO.Directory.Exists(folder))
+                    folder = System.IO.Path.GetTempPath();
+                string csvPath = System.IO.Path.Combine(folder,
+                    string.Format("PipingTools_Support_Range_Report_{0:yyyyMMdd_HHmmss}.csv", DateTime.Now));
+                System.IO.File.WriteAllText(csvPath, SmartAttaSupportOptimizer.FormatRangeComplianceReportCsv(violations), System.Text.Encoding.UTF8);
+                return csvPath;
+            }
+            catch
+            {
+                return "(خطا در ذخیره خودکار فایل گزارش)";
+            }
+        }
+
+        private void ShowRangeComplianceReportDialog()
+        {
+            string reportTxt = SmartAttaSupportOptimizer.FormatRangeComplianceReportText(_lastViolations);
+            using (var dlg = new Form())
+            {
+                dlg.Text = "گزارش کنترل رنج استاندارد پایپ ساپورت (P0206-000000-VFR-DRW-PD-001)";
+                dlg.Size = new Size(860, 560);
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.Font = new Font("Segoe UI", 9F);
+
+                var txt = new TextBox
+                {
+                    Dock = DockStyle.Fill,
+                    Multiline = true,
+                    ReadOnly = true,
+                    ScrollBars = ScrollBars.Both,
+                    WordWrap = false,
+                    Font = new Font("Consolas", 9F),
+                    Text = reportTxt
+                };
+
+                var pnl = new Panel { Dock = DockStyle.Bottom, Height = 48, Padding = new Padding(10, 8, 10, 8) };
+                var btnCsv = new Button { Text = "ذخیره خروجی اکسل (CSV)", Location = new Point(12, 8), Width = 175, Height = 30 };
+                VfrBrandingBar.StyleModernButton(btnCsv, VfrBrandingBar.AccentGreen, Color.White, true);
+                btnCsv.Click += (s, e) =>
+                {
+                    using (var sfd = new SaveFileDialog { Filter = "CSV Excel Report (*.csv)|*.csv|Text Report (*.txt)|*.txt", FileName = "PipingTools_Support_Range_Report.csv" })
+                    {
+                        if (sfd.ShowDialog(dlg) == DialogResult.OK)
+                        {
+                            string content = sfd.FileName.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)
+                                ? reportTxt
+                                : SmartAttaSupportOptimizer.FormatRangeComplianceReportCsv(_lastViolations);
+                            System.IO.File.WriteAllText(sfd.FileName, content, System.Text.Encoding.UTF8);
+                            MessageBox.Show("گزارش با موفقیت ذخیره شد:\r\n" + sfd.FileName, "گزارش رنج استاندارد", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        }
+                    }
+                };
+                var btnOk = new Button { Text = "بستن", Anchor = AnchorStyles.Top | AnchorStyles.Right, Location = new Point(750, 8), Width = 84, Height = 30 };
+                VfrBrandingBar.StyleSecondaryButton(btnOk);
+                btnOk.Click += (s, e) => dlg.Close();
+
+                pnl.Controls.AddRange(new Control[] { btnCsv, btnOk });
+                dlg.Controls.Add(txt);
+                dlg.Controls.Add(pnl);
+                dlg.ShowDialog(this);
+            }
         }
     }
 }

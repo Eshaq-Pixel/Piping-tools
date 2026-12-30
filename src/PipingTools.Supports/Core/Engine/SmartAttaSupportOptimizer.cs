@@ -40,11 +40,14 @@ namespace VfrPipeSupport.Core.Engine
     {
         public bool GroupAdjacentParallelPipes { get; set; }
         public double MaxAxialOffsetMm { get; set; }
-        /// <summary>Maximum clear edge-to-edge gap between outer walls of adjacent parallel pipes (default 150 mm = 15 cm).</summary>
+        /// <summary>Maximum clear edge-to-edge gap between outer walls of adjacent parallel pipes (default 200 mm = 20 cm).</summary>
         public double MaxClearPipeGapMm { get; set; }
         public double MaxBopElevationDiffMm { get; set; }
+        /// <summary>Side overhang on each side of a single pipe's crossbeam (default 100 mm = 10 cm each side).</summary>
+        public double SinglePipeSideOverhangMm { get; set; }
         public double CrossBeamOverhangMm { get; set; }
         public double MaxGroupedSpanMm { get; set; }
+        public bool OptimizeSinglePipeCrossBeam { get; set; }
         public bool AutoUpgradeWideTPostToPortal { get; set; }
         public double AutoPortalThresholdSpanMm { get; set; }
 
@@ -59,10 +62,12 @@ namespace VfrPipeSupport.Core.Engine
         {
             GroupAdjacentParallelPipes = true;
             MaxAxialOffsetMm = 200.0;
-            MaxClearPipeGapMm = 150.0; // 10–15 cm clear gap between adjacent pipe bodies
+            MaxClearPipeGapMm = 200.0; // <= 20 cm clear lateral gap between adjacent pipe bodies
             MaxBopElevationDiffMm = 100.0;
-            CrossBeamOverhangMm = 150.0;
+            SinglePipeSideOverhangMm = 100.0; // 10 cm on each side of a single pipe
+            CrossBeamOverhangMm = 100.0;      // 10 cm on each side beyond outermost pipes of a group
             MaxGroupedSpanMm = 2400.0;
+            OptimizeSinglePipeCrossBeam = true;
             AutoUpgradeWideTPostToPortal = true;
             AutoPortalThresholdSpanMm = 1400.0;
 
@@ -75,6 +80,34 @@ namespace VfrPipeSupport.Core.Engine
         }
     }
 
+    public sealed class StandardRangeViolation
+    {
+        public string SupportTag { get; set; }
+        public string StandardCode { get; set; }
+        public int SheetPage { get; set; }
+        public string PipeLines { get; set; }
+        public int GroupedPipeCount { get; set; }
+        public string ActualNps { get; set; }
+        public string AllowedNpsRange { get; set; }
+        public double ActualSpanAMm { get; set; }
+        public double MaxAllowedSpanAMm { get; set; }
+        public double ActualHeightHMm { get; set; }
+        public double MaxAllowedHeightHMm { get; set; }
+        public string ViolationDetails { get; set; }
+        public string Recommendation { get; set; }
+
+        public StandardRangeViolation()
+        {
+            SupportTag = "";
+            StandardCode = "";
+            PipeLines = "";
+            ActualNps = "";
+            AllowedNpsRange = "";
+            ViolationDetails = "";
+            Recommendation = "";
+        }
+    }
+
     public sealed class SmartOptimizationSummary
     {
         public int InputAttaCount { get; set; }
@@ -83,6 +116,12 @@ namespace VfrPipeSupport.Core.Engine
         public int IndividualFramesConsolidated { get; set; }
         public int AutoHeightMatchedToStructureCount { get; set; }
         public int AutoHeightFallbackFloorCount { get; set; }
+        public List<StandardRangeViolation> RangeViolations { get; private set; }
+
+        public SmartOptimizationSummary()
+        {
+            RangeViolations = new List<StandardRangeViolation>();
+        }
     }
 
     /// <summary>
@@ -124,11 +163,20 @@ namespace VfrPipeSupport.Core.Engine
                     working.Add(rawSpecs[i]);
             }
 
+            // Step 1b: Optimize single-pipe crossbeam length = Pipe OD + Insulation + 2 * 100mm (10cm overhang each side)
+            if (options.OptimizeSinglePipeCrossBeam)
+            {
+                OptimizeSinglePipeSpans(repo, working, options);
+            }
+
             // Step 2: Intelligent leg height (H) calculation to nearest structure or floor
             if (options.AutoCalculateHeightToStructure)
             {
                 ApplyAutoHeightToNearestStructure(repo, working, structureSurfaces, options, summary);
             }
+
+            // Step 3: Strict P0206 Standard Range Compliance Audit (Pipe Size Range, Max Span A, Max Height H)
+            EvaluateStandardRangeCompliance(repo, working, summary);
 
             summary.OutputSupportCount = working.Count;
             return working;
@@ -372,16 +420,20 @@ namespace VfrPipeSupport.Core.Engine
             double clampedBore = Math.Max(25.0, Math.Min(900.0, sumBoreMm));
             PipeSizeInfo eqSize = PipeSizeTable.FromBoreMm(clampedBore);
 
-            // Exact horizontal crossbeam span A covering outermost pipe edges + overhang on both ends (rounded to 50mm)
+            // Exact horizontal crossbeam span A covering outermost pipe edges + overhang on both ends (rounded up to 10mm)
             double rawSpan = (maxLatEdge - minLatEdge) + 2.0 * opts.CrossBeamOverhangMm;
-            double spanAMm = Math.Max(600.0, Math.Ceiling(rawSpan / 50.0) * 50.0);
+            double spanAMm = Math.Max(300.0, Math.Ceiling(rawSpan / 10.0) * 10.0);
 
-            // Optionally upgrade very wide single-post T-Frames to a 2-column Portal Frame for structural stability
+            // Enforce standard range: if single-post T-Frame exceeds its standard MaxA (or AutoPortalThresholdSpanMm),
+            // automatically upgrade to a 2-column Portal Frame (RF5 / RS15) so it stays within P0206 standard limits!
             SupportStandardDef chosenDef = repo.GetByCode(bestCode) ?? defs[cluster[0]];
+            SupportDimensionRow chosenDim = repo.ResolveDimension(chosenDef, eqSize.Nps);
+            double chosenMaxA = chosenDim.MaxSpanMm > 0 ? chosenDim.MaxSpanMm : chosenDef.MaxA;
             string chosenSub = primary.SubType;
             bool upgradedToPortal = false;
+            bool exceedsTPostSpan = (chosenMaxA > 0 && spanAMm > chosenMaxA) || spanAMm > opts.AutoPortalThresholdSpanMm;
             if (opts.AutoUpgradeWideTPostToPortal &&
-                spanAMm > opts.AutoPortalThresholdSpanMm &&
+                exceedsTPostSpan &&
                 (chosenDef.Archetype == GeometryArchetype.TPostFrame || chosenDef.Archetype == GeometryArchetype.HeavyPipeTPost))
             {
                 bool isSteel = bestCode.StartsWith("RS", StringComparison.OrdinalIgnoreCase);
@@ -616,6 +668,271 @@ namespace VfrPipeSupport.Core.Engine
             }
 
             return best;
+        }
+
+        private static void OptimizeSinglePipeSpans(
+            StandardSupportRepository repo,
+            List<ParsedAttaSupportSpec> specs,
+            SmartAttaOptimizationOptions opts)
+        {
+            double sideOverhang = opts.SinglePipeSideOverhangMm > 20.0 ? opts.SinglePipeSideOverhangMm : 100.0;
+            for (int i = 0; i < specs.Count; i++)
+            {
+                ParsedAttaSupportSpec sp = specs[i];
+                if (sp == null || !sp.IsRecognized || sp.GroupedPipeCount > 1 || sp.SpanAMm > 0.0) continue;
+
+                SupportStandardDef def = repo.GetByCode(sp.StandardCode);
+                if (def == null || !def.UsesSpanA) continue;
+
+                // Apply compact 10cm-per-side beam optimization on T-Post / Resting Frame / Beam supports
+                bool isBeamSupport =
+                    def.Archetype == GeometryArchetype.TPostFrame ||
+                    def.Archetype == GeometryArchetype.HeavyPipeTPost ||
+                    def.Archetype == GeometryArchetype.PortalFrameStanding ||
+                    def.Archetype == GeometryArchetype.PortalFrameHanging ||
+                    def.Archetype == GeometryArchetype.StandingLFrame ||
+                    def.Archetype == GeometryArchetype.SpanningBeam ||
+                    def.Archetype == GeometryArchetype.FieldSupportFrame;
+                if (!isBeamSupport) continue;
+
+                double od = sp.PipeOdMm > 10.0 ? sp.PipeOdMm : PipeSizeTable.FromNps(sp.NpsSize).OdMm;
+                double insu = (sp.SourceAtta != null && sp.SourceAtta.InsulationMm > 0) ? sp.SourceAtta.InsulationMm : 0.0;
+                double optSpan = Math.Ceiling((od + 2.0 * insu + 2.0 * sideOverhang) / 10.0) * 10.0;
+                if (optSpan < 200.0) optSpan = 200.0;
+                sp.SpanAMm = optSpan;
+            }
+        }
+
+        private static void EvaluateStandardRangeCompliance(
+            StandardSupportRepository repo,
+            List<ParsedAttaSupportSpec> specs,
+            SmartOptimizationSummary summary)
+        {
+            for (int i = 0; i < specs.Count; i++)
+            {
+                ParsedAttaSupportSpec sp = specs[i];
+                if (sp == null || !sp.IsRecognized) continue;
+
+                SupportStandardDef def = repo.GetByCode(sp.StandardCode);
+                if (def == null) continue;
+
+                SupportDimensionRow dim = repo.ResolveDimension(def, sp.NpsSize);
+                double actualInch = PipeSizeTable.FromNps(sp.NpsSize).Inches;
+                double minInch, maxInch;
+                TryGetAllowedPipeSizeRangeInch(def, out minInch, out maxInch);
+
+                double maxA = dim.MaxSpanMm > 0 ? dim.MaxSpanMm : def.MaxA;
+                double maxH = dim.MaxHeightMm > 0 ? dim.MaxHeightMm : def.MaxH;
+                if (string.Equals(def.Code, "RS94", StringComparison.OrdinalIgnoreCase))
+                {
+                    string sub = (sp.SubType ?? "A").ToUpperInvariant();
+                    maxH = sub == "A" ? 1000.0 : (sub == "B" ? 1800.0 : 2800.0);
+                }
+
+                double effSpanA = sp.SpanAMm > 0 ? sp.SpanAMm : (def.DefaultA > 0 ? def.DefaultA : 0.0);
+                var reasons = new List<string>();
+                var recs = new List<string>();
+
+                // 1. Check Pipe Size Range (especially critical when equivalent combined size exceeds catalog max!)
+                if (maxInch > 0.0 && (actualInch < minInch - 0.05 || actualInch > maxInch + 0.05))
+                {
+                    reasons.Add(string.Format(CultureInfo.InvariantCulture,
+                        "سایز معادل {0} خارج از رنج مجاز استاندارد ({1})", sp.NpsSize, def.PipeSizeRange));
+                    recs.Add(sp.GroupedPipeCount >= 2
+                        ? "لوله‌های این گروه را به ۲ ساپورت مجزا تقسیم کنید یا تیپ سنگین‌تر (مانند RF5/RF9/RS15) انتخاب نمایید"
+                        : "تیپ استاندارد مناسب سایز لوله انتخاب شود");
+                }
+
+                // 2. Check Maximum Allowed Span A
+                if (def.UsesSpanA && maxA > 0.0 && effSpanA > maxA + 0.5)
+                {
+                    reasons.Add(string.Format(CultureInfo.InvariantCulture,
+                        "دهانه A={0:0}mm بیشتر از حد مجاز استاندارد ({1:0}mm)", effSpanA, maxA));
+                    recs.Add("ارتقا به فریم دوپایه با دهانه بزرگ‌تر یا تفکیک گروه لوله‌ها");
+                }
+
+                // 3. Check Maximum Allowed Leg Height H
+                if (def.UsesHeightH && maxH > 0.0 && sp.HeightHMm > maxH + 0.5)
+                {
+                    reasons.Add(string.Format(CultureInfo.InvariantCulture,
+                        "ارتفاع پایه H={0:0}mm بیشتر از حد مجاز استاندارد ({1:0}mm)", sp.HeightHMm, maxH));
+                    recs.Add("استفاده از تیپ پایه سنگین‌تر (مانند RF9/RF5) یا افزودن تیر فرعی سازه‌ای زیر لوله");
+                }
+
+                if (reasons.Count > 0)
+                {
+                    string det = string.Join(" ؛ ", reasons.ToArray());
+                    string rec = string.Join(" | ", recs.ToArray());
+                    sp.HasRangeViolation = true;
+                    sp.RangeViolationNote = "⚠ خارج از رنج استاندارد: " + det;
+                    sp.ParseNote = AppendNote(sp.ParseNote, sp.RangeViolationNote);
+
+                    summary.RangeViolations.Add(new StandardRangeViolation
+                    {
+                        SupportTag = sp.SupportTag,
+                        StandardCode = def.Code,
+                        SheetPage = def.SheetPage,
+                        PipeLines = sp.SourceAtta != null ? sp.SourceAtta.PipeName : "",
+                        GroupedPipeCount = sp.GroupedPipeCount,
+                        ActualNps = sp.NpsSize,
+                        AllowedNpsRange = string.IsNullOrEmpty(def.PipeSizeRange)
+                            ? string.Format(CultureInfo.InvariantCulture, "{0:0.##}\"~{1:0.##}\"", minInch, maxInch)
+                            : def.PipeSizeRange,
+                        ActualSpanAMm = effSpanA,
+                        MaxAllowedSpanAMm = maxA,
+                        ActualHeightHMm = sp.HeightHMm,
+                        MaxAllowedHeightHMm = maxH,
+                        ViolationDetails = det,
+                        Recommendation = rec
+                    });
+                }
+            }
+        }
+
+        private static bool TryGetAllowedPipeSizeRangeInch(SupportStandardDef def, out double minInch, out double maxInch)
+        {
+            minInch = double.MaxValue;
+            maxInch = 0.0;
+            if (def == null) return false;
+
+            // Parse from PipeSizeRange text (e.g. "2\" ~ 16\"", "1/2\" to 8\"", "3/4\" - 12\"")
+            if (!string.IsNullOrEmpty(def.PipeSizeRange))
+            {
+                string[] parts = def.PipeSizeRange.Split(new[] { '~', '–', '—', 't', 'o' }, StringSplitOptions.RemoveEmptyEntries);
+                var vals = new List<double>();
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    string tok = parts[i].Trim().Trim('"', ' ');
+                    if (tok.Length == 0) continue;
+                    // Handle "-" separator ONLY if not a fractional pipe size like "1-1/2"
+                    if (tok.Contains("-") && !tok.Contains("/"))
+                    {
+                        string[] sub = tok.Split('-');
+                        for (int j = 0; j < sub.Length; j++)
+                        {
+                            double v = ParseInchToken(sub[j]);
+                            if (v > 0) vals.Add(v);
+                        }
+                    }
+                    else
+                    {
+                        double v = ParseInchToken(tok);
+                        if (v > 0) vals.Add(v);
+                    }
+                }
+                if (vals.Count >= 2)
+                {
+                    minInch = vals[0];
+                    maxInch = vals[vals.Count - 1];
+                    if (maxInch < minInch) { double tmp = minInch; minInch = maxInch; maxInch = tmp; }
+                    return true;
+                }
+            }
+
+            // Fallback: inspect catalog dimension rows
+            if (def.Dimensions != null && def.Dimensions.Count > 0)
+            {
+                for (int i = 0; i < def.Dimensions.Count; i++)
+                {
+                    var d = def.Dimensions[i];
+                    if (d.MinSizeInch > 0 && d.MinSizeInch < minInch) minInch = d.MinSizeInch;
+                    if (d.MaxSizeInch > maxInch) maxInch = d.MaxSizeInch;
+                    if (!string.IsNullOrEmpty(d.PipeSize))
+                    {
+                        double v = PipeSizeTable.FromNps(d.PipeSize).Inches;
+                        if (v > 0)
+                        {
+                            if (v < minInch) minInch = v;
+                            if (v > maxInch) maxInch = v;
+                        }
+                    }
+                }
+                if (maxInch > 0 && minInch < double.MaxValue) return true;
+            }
+
+            minInch = 0.0;
+            maxInch = 0.0;
+            return false;
+        }
+
+        private static double ParseInchToken(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return 0.0;
+            string t = raw.Trim().TrimEnd('"').Trim();
+            if (t.Length == 0) return 0.0;
+            if (t == "1/2") return 0.5;
+            if (t == "3/4") return 0.75;
+            if (t == "1-1/2" || t == "1.5") return 1.5;
+            if (t == "2-1/2" || t == "2.5") return 2.5;
+            double v;
+            if (double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out v))
+                return v;
+            return 0.0;
+        }
+
+        public static string FormatRangeComplianceReportText(IList<StandardRangeViolation> violations)
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("====================================================================================");
+            sb.AppendLine("   PIPING TOOLS — گزارش کنترل رنج استاندارد پایپ ساپورت (P0206-000000-VFR-DRW-PD-001)");
+            sb.AppendLine("====================================================================================");
+            sb.AppendFormat("تاریخ گزارش: {0:yyyy-MM-dd HH:mm:ss}\r\n", DateTime.Now);
+            sb.AppendFormat("تعداد موارد خارج از رنج استاندارد: {0}\r\n\r\n", violations != null ? violations.Count : 0);
+
+            if (violations == null || violations.Count == 0)
+            {
+                sb.AppendLine("✓ تمام ساپورت‌های بررسی‌شده کاملاً در رنج مجاز استاندارد (سایز، دهانه A و ارتفاع H) قرار دارند.");
+                return sb.ToString();
+            }
+
+            for (int i = 0; i < violations.Count; i++)
+            {
+                var v = violations[i];
+                sb.AppendFormat("{0}. [{1}] تیپ: {2} (صفحه {3} کاتالوگ) | تعداد لوله: {4}\r\n",
+                    i + 1, v.SupportTag, v.StandardCode, v.SheetPage, v.GroupedPipeCount);
+                sb.AppendFormat("   خطوط لوله : {0}\r\n", v.PipeLines);
+                sb.AppendFormat("   سایز معادل: {0} (رنج مجاز: {1}) | دهانه A: {2:0}mm (حداکثر: {3:0}mm) | ارتفاع H: {4:0}mm (حداکثر: {5:0}mm)\r\n",
+                    v.ActualNps, v.AllowedNpsRange, v.ActualSpanAMm, v.MaxAllowedSpanAMm, v.ActualHeightHMm, v.MaxAllowedHeightHMm);
+                sb.AppendFormat("   عدول از استاندارد: {0}\r\n", v.ViolationDetails);
+                sb.AppendFormat("   پیشنهاد مهندسی   : {0}\r\n\r\n", v.Recommendation);
+            }
+            return sb.ToString();
+        }
+
+        public static string FormatRangeComplianceReportCsv(IList<StandardRangeViolation> violations)
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("No,SupportTag,StandardCode,CatalogPage,GroupedPipes,PipeLines,ActualNPS,AllowedNPSRange,ActualSpanA_mm,MaxSpanA_mm,ActualHeightH_mm,MaxHeightH_mm,ViolationDetails,EngineeringRecommendation");
+            if (violations != null)
+            {
+                for (int i = 0; i < violations.Count; i++)
+                {
+                    var v = violations[i];
+                    sb.AppendFormat(CultureInfo.InvariantCulture,
+                        "{0},{1},{2},{3},{4},{5},{6},{7},{8:0},{9:0},{10:0},{11:0},{12},{13}\r\n",
+                        i + 1,
+                        CsvEsc(v.SupportTag),
+                        CsvEsc(v.StandardCode),
+                        v.SheetPage,
+                        v.GroupedPipeCount,
+                        CsvEsc(v.PipeLines),
+                        CsvEsc(v.ActualNps),
+                        CsvEsc(v.AllowedNpsRange),
+                        v.ActualSpanAMm,
+                        v.MaxAllowedSpanAMm,
+                        v.ActualHeightHMm,
+                        v.MaxAllowedHeightHMm,
+                        CsvEsc(v.ViolationDetails),
+                        CsvEsc(v.Recommendation));
+                }
+            }
+            return sb.ToString();
+        }
+
+        private static string CsvEsc(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "\"\"";
+            return "\"" + s.Replace("\"", "\"\"") + "\"";
         }
 
         private static string AppendNote(string existing, string addition)
