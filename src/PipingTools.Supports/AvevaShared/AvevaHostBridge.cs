@@ -2316,11 +2316,14 @@ namespace VfrPipeSupport.Aveva
         }
 
         /// <summary>
-        /// Scans structural steel beams (SCTN / GENSEC), slabs/decks (PANE / FLOOR / SLAB), and structural boxes
-        /// across the PDMS/E3D MDB (excluding PURP='SUPP' pipe support structures) and extracts their exact world
-        /// bounding boxes (WVOLUME / POSS-POSE) for smart automatic support leg height (H) calculation.
+        /// Scans structural steel beams (SCTN / GENSEC), slabs/decks (PANE / FLOOR / SLAB), structural boxes,
+        /// AND imported STEP/CAD geometry (POHE / EXTR / GENPRI + flat horizontal POLO faces inside merged STEP POHEs)
+        /// strictly WITHIN the 3D spatial box around the scanned ATTAs (fast PDMS spatial index query!),
+        /// excluding PIPE/BRAN and PURP='SUPP' elements.
         /// </summary>
-        public List<ScannedStructureSurface> ScanStructureSurfacesForAutoHeight(out string statusMessage)
+        public List<ScannedStructureSurface> ScanStructureSurfacesForAutoHeight(
+            double minXMm, double maxXMm, double minYMm, double maxYMm, double minZMm, double maxZMm,
+            out string statusMessage)
         {
             var surfaces = new List<ScannedStructureSurface>();
             statusMessage = "";
@@ -2331,18 +2334,34 @@ namespace VfrPipeSupport.Aveva
                 if (File.Exists(outPath)) File.Delete(outPath);
                 string pmlOut = outPath.Replace("\\", "/");
 
+                bool hasBounds = (maxXMm > minXMm) && (maxYMm > minYMm);
+                string withinClause = "";
+                if (hasBounds)
+                {
+                    double bx1 = Math.Floor(minXMm - 3000.0);
+                    double bx2 = Math.Ceiling(maxXMm + 3000.0);
+                    double by1 = Math.Floor(minYMm - 3000.0);
+                    double by2 = Math.Ceiling(maxYMm + 3000.0);
+                    double bz1 = Math.Floor(minZMm - 10000.0);
+                    double bz2 = Math.Ceiling(maxZMm + 6000.0);
+                    withinClause = string.Format(CultureInfo.InvariantCulture,
+                        " WITHIN E {0:0} N {1:0} U {2:0} TO E {3:0} N {4:0} U {5:0}",
+                        bx1, by1, bz1, bx2, by2, bz2);
+                }
+
                 var sb = new StringBuilder();
                 sb.AppendLine("ONERROR CONTINUE");
                 sb.AppendLine("!saved = !!CE");
                 sb.AppendLine("!out = object ARRAY()");
-                sb.AppendLine("!items = object ARRAY()");
+                sb.AppendFormat("!pipeMinZ = {0:0}\r\n", hasBounds ? minZMm : -99999999.0);
+                sb.AppendFormat("!pipeMaxZ = {0:0}\r\n", hasBounds ? maxZMm : 99999999.0);
 
-                // Collect structural steel beams, panels, slabs, floors, and civil boxes
-                string[] typesToCollect = new[] { "SCTN", "GENSEC", "PANE", "FLOOR", "SLAB", "BOX" };
+                // Collect structural steel, civil slabs/floors, AND imported STEP/CAD solids (POHE / EXTR / GENPRI)
+                string[] typesToCollect = new[] { "SCTN", "GENSEC", "PANE", "FLOOR", "SLAB", "BOX", "EXTR", "POHE", "GENPRI" };
                 for (int ti = 0; ti < typesToCollect.Length; ti++)
                 {
                     string tp = typesToCollect[ti];
-                    sb.AppendFormat("VAR !c{0} COLLECT ALL {1}\r\n", ti, tp);
+                    sb.AppendFormat("VAR !c{0} COLLECT ALL {1}{2}\r\n", ti, tp, withinClause);
                     sb.AppendLine("HANDLE ANY");
                     sb.AppendFormat("  !c{0} = object ARRAY()\r\n", ti);
                     sb.AppendLine("ENDHANDLE");
@@ -2352,16 +2371,24 @@ namespace VfrPipeSupport.Aveva
                     sb.AppendLine("    SKIP");
                     sb.AppendLine("  ENDHANDLE");
 
-                    // Skip pipe supports (PURP = SUPP or name contains PIPE-SUPPORT / VFR)
-                    sb.AppendLine("  !isSupp = FALSE");
+                    // Skip piping elements (PIPE / BRAN) and pipe supports (PURP = SUPP)
+                    sb.AppendLine("  !skipEl = FALSE");
                     sb.AppendLine("  !cur = !d");
-                    sb.AppendLine("  DO !lvl FROM 1 TO 4");
+                    sb.AppendLine("  DO !lvl FROM 1 TO 5");
+                    sb.AppendLine("    !ct = ''");
+                    sb.AppendLine("    !ct = !cur.TYPE");
+                    sb.AppendLine("    HANDLE ANY");
+                    sb.AppendLine("    ENDHANDLE");
+                    sb.AppendLine("    IF (!ct EQ 'PIPE' OR !ct EQ 'BRAN') THEN");
+                    sb.AppendLine("      !skipEl = TRUE");
+                    sb.AppendLine("      BREAK");
+                    sb.AppendLine("    ENDIF");
                     sb.AppendLine("    !prp = ''");
                     sb.AppendLine("    !prp = !cur.PURP.STRING().UPCASE()");
                     sb.AppendLine("    HANDLE ANY");
                     sb.AppendLine("    ENDHANDLE");
                     sb.AppendLine("    IF (!prp EQ 'SUPP') THEN");
-                    sb.AppendLine("      !isSupp = TRUE");
+                    sb.AppendLine("      !skipEl = TRUE");
                     sb.AppendLine("      BREAK");
                     sb.AppendLine("    ENDIF");
                     sb.AppendLine("    !cnm = ''");
@@ -2369,7 +2396,7 @@ namespace VfrPipeSupport.Aveva
                     sb.AppendLine("    HANDLE ANY");
                     sb.AppendLine("    ENDHANDLE");
                     sb.AppendLine("    IF (!cnm.MATCH('PIPE-SUPPORT') GT 0 OR !cnm.MATCH('PIPE_SUPPORT') GT 0) THEN");
-                    sb.AppendLine("      !isSupp = TRUE");
+                    sb.AppendLine("      !skipEl = TRUE");
                     sb.AppendLine("      BREAK");
                     sb.AppendLine("    ENDIF");
                     sb.AppendLine("    !cur = !cur.OWNER");
@@ -2377,7 +2404,7 @@ namespace VfrPipeSupport.Aveva
                     sb.AppendLine("      BREAK");
                     sb.AppendLine("    ENDHANDLE");
                     sb.AppendLine("  ENDDO");
-                    sb.AppendLine("  IF (!isSupp) THEN");
+                    sb.AppendLine("  IF (!skipEl) THEN");
                     sb.AppendLine("    SKIP");
                     sb.AppendLine("  ENDIF");
 
@@ -2393,6 +2420,52 @@ namespace VfrPipeSupport.Aveva
                     sb.AppendLine("    IF (!wv.SIZE() GE 6) THEN");
                     sb.AppendFormat("      !out.append('{0}~' + !nm + '~' + !wv[1].STRING() + '~' + !wv[2].STRING() + '~' + !wv[3].STRING() + '~' + !wv[4].STRING() + '~' + !wv[5].STRING() + '~' + !wv[6].STRING())\r\n", tp);
                     sb.AppendLine("      !gotBox = TRUE");
+
+                    // CRITICAL FOR MERGED STEP MODELS (POHE):
+                    // If a single imported STEP POHE contains BOTH a lower concrete deck AND tall columns/upper roof
+                    // (its WVOLUME straddles the pipe elevations!), inspect its flat horizontal POLO faces so we capture
+                    // the exact Top-Of-Concrete deck / beam surfaces inside the merged STEP polyhedron!
+                    if (tp == "POHE")
+                    {
+                        sb.AppendLine("      !wz1 = !wv[3].REAL()");
+                        sb.AppendLine("      !wz2 = !wv[6].REAL()");
+                        sb.AppendLine("      HANDLE ANY");
+                        sb.AppendLine("        !wz1 = 0");
+                        sb.AppendLine("        !wz2 = 0");
+                        sb.AppendLine("      ENDHANDLE");
+                        sb.AppendLine("      IF (!wz1 LT (!pipeMaxZ - 100) AND !wz2 GT (!pipeMinZ + 200)) THEN");
+                        sb.AppendLine("        VAR !polos COLLECT ALL POLO FOR $!d");
+                        sb.AppendLine("        HANDLE ANY");
+                        sb.AppendLine("          !polos = object ARRAY()");
+                        sb.AppendLine("        ENDHANDLE");
+                        sb.AppendLine("        !pLim = !polos.SIZE()");
+                        sb.AppendLine("        IF (!pLim GT 1200) THEN");
+                        sb.AppendLine("          !pLim = 1200");
+                        sb.AppendLine("        ENDIF");
+                        sb.AppendLine("        DO !pi FROM 1 TO !pLim");
+                        sb.AppendLine("          !pd = !polos[!pi].DBREF()");
+                        sb.AppendLine("          HANDLE ANY");
+                        sb.AppendLine("            SKIP");
+                        sb.AppendLine("          ENDHANDLE");
+                        sb.AppendLine("          !pw = !pd.WVOLUME");
+                        sb.AppendLine("          HANDLE ANY");
+                        sb.AppendLine("            SKIP");
+                        sb.AppendLine("          ENDHANDLE");
+                        sb.AppendLine("          IF (!pw.SIZE() GE 6) THEN");
+                        sb.AppendLine("            !pDz = (!pw[6].REAL() - !pw[3].REAL()).ABS()");
+                        sb.AppendLine("            !pDx = (!pw[4].REAL() - !pw[1].REAL()).ABS()");
+                        sb.AppendLine("            !pDy = (!pw[5].REAL() - !pw[2].REAL()).ABS()");
+                        sb.AppendLine("            HANDLE ANY");
+                        sb.AppendLine("              SKIP");
+                        sb.AppendLine("            ENDHANDLE");
+                        sb.AppendLine("            IF (!pDz LT 25 AND (!pDx GT 250 OR !pDy GT 250) AND !pDx GT 80 AND !pDy GT 80) THEN");
+                        sb.AppendLine("              !out.append('STEP_FACE~' + !nm + '~' + !pw[1].STRING() + '~' + !pw[2].STRING() + '~' + !pw[3].STRING() + '~' + !pw[4].STRING() + '~' + !pw[5].STRING() + '~' + !pw[6].STRING())");
+                        sb.AppendLine("            ENDIF");
+                        sb.AppendLine("          ENDIF");
+                        sb.AppendLine("        ENDDO");
+                        sb.AppendLine("      ENDIF");
+                    }
+
                     sb.AppendLine("    ENDIF");
                     sb.AppendLine("  ENDHANDLE");
 
@@ -2463,7 +2536,7 @@ namespace VfrPipeSupport.Aveva
                     }
                 }
 
-                statusMessage = string.Format("{0} المان سازه‌ای/کف برای محاسبه هوشمند ارتفاع پایه شناسایی شد.", surfaces.Count);
+                statusMessage = string.Format("{0} سطح سازه‌ای/STEP در محدوده لوله‌ها برای محاسبه هوشمند طول پایه شناسایی شد.", surfaces.Count);
             }
             catch (Exception ex)
             {

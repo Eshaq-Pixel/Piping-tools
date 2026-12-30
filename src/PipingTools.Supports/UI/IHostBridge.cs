@@ -93,6 +93,7 @@ namespace VfrPipeSupport.UI
             string targetSupportZone,
             out string statusMessage);
         List<VfrPipeSupport.Core.Engine.ScannedStructureSurface> ScanStructureSurfacesForAutoHeight(
+            double minXMm, double maxXMm, double minYMm, double maxYMm, double minZMm, double maxZMm,
             out string statusMessage);
     }
 

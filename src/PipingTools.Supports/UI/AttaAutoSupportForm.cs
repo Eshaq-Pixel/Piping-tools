@@ -31,6 +31,7 @@ namespace VfrPipeSupport.UI
         private ComboBox _cmbTargetZone;
         private NumericUpDown _numDefaultH;
         private CheckBox _chkGroupParallel;
+        private NumericUpDown _numMaxPipeGapCm;
         private CheckBox _chkAutoPortal;
         private CheckBox _chkAutoHeight;
         private CheckBox _chkFallbackFloor;
@@ -166,36 +167,60 @@ namespace VfrPipeSupport.UI
             VfrBrandingBar.StyleSecondaryButton(btnSelNone);
             btnSelNone.Click += (s, e) => SetSelectionMode(false, false);
 
-            // Row 3: Smart Engineering Optimization Controls (Multi-Pipe Equivalent Size + Auto-Height to Structure)
+            // Row 3: Smart Engineering Optimization Controls (Multi-Pipe Clear Gap 10-15cm + Auto-Height to Structure/STEP)
             _chkGroupParallel = new CheckBox
             {
-                Text = "تجمیع هوشمند لوله‌های مجاور (سایز معادل)",
+                Text = "تجمیع لوله‌های مجاور (سایز معادل)",
                 Checked = true,
                 AutoSize = true,
                 Location = new Point(14, 86),
-                Font = new Font("Segoe UI", 8.4F, FontStyle.Bold),
+                Font = new Font("Segoe UI", 8.2F, FontStyle.Bold),
                 ForeColor = Color.FromArgb(3, 105, 161)
             };
-            _chkGroupParallel.CheckedChanged += (s, e) => ApplySmartOptimizationAndBind();
+            _chkGroupParallel.CheckedChanged += (s, e) =>
+            {
+                if (_numMaxPipeGapCm != null) _numMaxPipeGapCm.Enabled = _chkGroupParallel.Checked;
+                ApplySmartOptimizationAndBind();
+            };
+
+            var lblGap = new Label
+            {
+                Text = "فاصله≤(cm):",
+                AutoSize = true,
+                Location = new Point(220, 87),
+                Font = new Font("Segoe UI", 8.0F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(3, 105, 161)
+            };
+            _numMaxPipeGapCm = new NumericUpDown
+            {
+                Location = new Point(292, 84),
+                Width = 54,
+                Minimum = 1,
+                Maximum = 100,
+                DecimalPlaces = 0,
+                Increment = 5,
+                Value = 15
+            };
+            _numMaxPipeGapCm.ValueChanged += (s, e) => ApplySmartOptimizationAndBind();
 
             _chkAutoPortal = new CheckBox
             {
-                Text = "ارتقا به فریم دوپایه (دهانه > 1.4m)",
+                Text = "دوپایه (>1.4m)",
                 Checked = true,
                 AutoSize = true,
-                Location = new Point(268, 86),
-                Font = new Font("Segoe UI", 8.2F),
+                Location = new Point(354, 86),
+                Font = new Font("Segoe UI", 8.0F),
                 ForeColor = VfrBrandingBar.SlateMid
             };
             _chkAutoPortal.CheckedChanged += (s, e) => ApplySmartOptimizationAndBind();
 
             _chkAutoHeight = new CheckBox
             {
-                Text = "محاسبه هوشمند طول پایه تا نزدیک‌ترین سازه/کف",
+                Text = "ارتفاع خودکار تا سازه/STEP",
                 Checked = true,
                 AutoSize = true,
-                Location = new Point(474, 86),
-                Font = new Font("Segoe UI", 8.4F, FontStyle.Bold),
+                Location = new Point(462, 86),
+                Font = new Font("Segoe UI", 8.2F, FontStyle.Bold),
                 ForeColor = Color.FromArgb(21, 128, 61)
             };
             _chkAutoHeight.CheckedChanged += (s, e) => ApplySmartOptimizationAndBind();
@@ -205,8 +230,8 @@ namespace VfrPipeSupport.UI
                 Text = "کف جایگزین (m):",
                 Checked = false,
                 AutoSize = true,
-                Location = new Point(762, 86),
-                Font = new Font("Segoe UI", 8.2F),
+                Location = new Point(650, 86),
+                Font = new Font("Segoe UI", 8.0F),
                 ForeColor = VfrBrandingBar.SlateMid
             };
             _chkFallbackFloor.CheckedChanged += (s, e) =>
@@ -217,8 +242,8 @@ namespace VfrPipeSupport.UI
 
             _numFallbackFloorM = new NumericUpDown
             {
-                Location = new Point(880, 83),
-                Width = 92,
+                Location = new Point(764, 84),
+                Width = 86,
                 Minimum = -5000M,
                 Maximum = 10000M,
                 DecimalPlaces = 2,
@@ -232,7 +257,7 @@ namespace VfrPipeSupport.UI
             {
                 lblScope, _cmbScope, btnScan, lblH, _numDefaultH,
                 lblZone, _cmbTargetZone, btnSelRecognized, btnSelAll, btnSelNone,
-                _chkGroupParallel, _chkAutoPortal, _chkAutoHeight, _chkFallbackFloor, _numFallbackFloorM
+                _chkGroupParallel, lblGap, _numMaxPipeGapCm, _chkAutoPortal, _chkAutoHeight, _chkFallbackFloor, _numFallbackFloorM
             });
 
             // ================= DATA GRID =================
@@ -340,10 +365,25 @@ namespace VfrPipeSupport.UI
                 _lastScanMsg = msg;
 
                 string structMsg = "";
-                if (_chkAutoHeight != null && _chkAutoHeight.Checked)
-                    _cachedStructures = _nwdHost.ScanStructureSurfacesForAutoHeight(out structMsg);
+                if (_chkAutoHeight != null && _chkAutoHeight.Checked && _cachedRawAttas.Count > 0)
+                {
+                    double minX = double.MaxValue, maxX = double.MinValue;
+                    double minY = double.MaxValue, maxY = double.MinValue;
+                    double minZ = double.MaxValue, maxZ = double.MinValue;
+                    for (int i = 0; i < _cachedRawAttas.Count; i++)
+                    {
+                        Vector3D p = _cachedRawAttas[i].PositionMm;
+                        if (p.X < minX) minX = p.X; if (p.X > maxX) maxX = p.X;
+                        if (p.Y < minY) minY = p.Y; if (p.Y > maxY) maxY = p.Y;
+                        if (p.Z < minZ) minZ = p.Z; if (p.Z > maxZ) maxZ = p.Z;
+                    }
+                    _cachedStructures = _nwdHost.ScanStructureSurfacesForAutoHeight(
+                        minX, maxX, minY, maxY, minZ, maxZ, out structMsg);
+                }
                 else
+                {
                     _cachedStructures = new List<ScannedStructureSurface>();
+                }
 
                 if (!string.IsNullOrEmpty(structMsg))
                     _lastScanMsg = msg + " | " + structMsg;
@@ -371,6 +411,7 @@ namespace VfrPipeSupport.UI
             var smartOpts = new SmartAttaOptimizationOptions
             {
                 GroupAdjacentParallelPipes = _chkGroupParallel != null && _chkGroupParallel.Checked,
+                MaxClearPipeGapMm = _numMaxPipeGapCm != null ? ((double)_numMaxPipeGapCm.Value * 10.0) : 150.0,
                 AutoUpgradeWideTPostToPortal = _chkAutoPortal != null && _chkAutoPortal.Checked,
                 AutoCalculateHeightToStructure = _chkAutoHeight != null && _chkAutoHeight.Checked,
                 UseFallbackFloorElevation = _chkFallbackFloor != null && _chkFallbackFloor.Checked,

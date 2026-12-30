@@ -278,7 +278,8 @@ namespace PipingIso.Revit
                 BuiltInCategory.OST_StructuralColumns,
                 BuiltInCategory.OST_Floors,
                 BuiltInCategory.OST_StructuralFoundation,
-                BuiltInCategory.OST_Roofs
+                BuiltInCategory.OST_Roofs,
+                BuiltInCategory.OST_GenericModel
             };
             var filter = new ElementMulticategoryFilter(structCats);
 
@@ -294,6 +295,15 @@ namespace PipingIso.Revit
                     {
                         try
                         {
+                            // Skip VFR supports, piping IFC proxies, and ATTA markers when scanning GenericModel STEP/IFC structures
+                            if (RevitFamilyEngine.IsVfrSupportElement(el)) continue;
+                            string elNm = el.Name ?? "";
+                            if (elNm.StartsWith("ATTA", StringComparison.OrdinalIgnoreCase) ||
+                                elNm.StartsWith("TUBE", StringComparison.OrdinalIgnoreCase) ||
+                                elNm.StartsWith("ELBO", StringComparison.OrdinalIgnoreCase) ||
+                                elNm.StartsWith("FLAN", StringComparison.OrdinalIgnoreCase))
+                                continue;
+
                             BoundingBoxXYZ bb = el.get_BoundingBox(null);
                             if (bb == null) continue;
 

@@ -40,9 +40,11 @@ namespace VfrPipeSupport.Core.Engine
     {
         public bool GroupAdjacentParallelPipes { get; set; }
         public double MaxAxialOffsetMm { get; set; }
-        public double MaxLateralPipeGapMm { get; set; }
+        /// <summary>Maximum clear edge-to-edge gap between outer walls of adjacent parallel pipes (default 150 mm = 15 cm).</summary>
+        public double MaxClearPipeGapMm { get; set; }
         public double MaxBopElevationDiffMm { get; set; }
         public double CrossBeamOverhangMm { get; set; }
+        public double MaxGroupedSpanMm { get; set; }
         public bool AutoUpgradeWideTPostToPortal { get; set; }
         public double AutoPortalThresholdSpanMm { get; set; }
 
@@ -56,15 +58,16 @@ namespace VfrPipeSupport.Core.Engine
         public SmartAttaOptimizationOptions()
         {
             GroupAdjacentParallelPipes = true;
-            MaxAxialOffsetMm = 450.0;
-            MaxLateralPipeGapMm = 1500.0;
-            MaxBopElevationDiffMm = 160.0;
-            CrossBeamOverhangMm = 200.0;
+            MaxAxialOffsetMm = 200.0;
+            MaxClearPipeGapMm = 150.0; // 10–15 cm clear gap between adjacent pipe bodies
+            MaxBopElevationDiffMm = 100.0;
+            CrossBeamOverhangMm = 150.0;
+            MaxGroupedSpanMm = 2400.0;
             AutoUpgradeWideTPostToPortal = true;
             AutoPortalThresholdSpanMm = 1400.0;
 
             AutoCalculateHeightToStructure = true;
-            StructureSearchRadiusMm = 350.0;
+            StructureSearchRadiusMm = 150.0;
             MinLegHeightMm = 150.0;
             MaxLegHeightMm = 8000.0;
             UseFallbackFloorElevation = false;
@@ -247,15 +250,30 @@ namespace VfrPipeSupport.Core.Engine
                         // Common BOP elevation check
                         if (Math.Abs(bops[cur] - bops[cand]) > opts.MaxBopElevationDiffMm) continue;
 
-                        // Axial & lateral offset check
+                        // Axial & clear edge-to-edge pipe body gap check (default <= 150 mm = 15 cm!)
                         Vector3D dp = spB.SourceAtta.PositionMm - pA;
                         double axialDist = Math.Abs(dp.X * axA.X + dp.Y * axA.Y);
-                        double lateralDist = Math.Abs(dp.X * latA.X + dp.Y * latA.Y);
+                        double lateralCenterDist = Math.Abs(dp.X * latA.X + dp.Y * latA.Y);
 
-                        if (axialDist <= opts.MaxAxialOffsetMm && lateralDist >= 30.0 && lateralDist <= opts.MaxLateralPipeGapMm)
+                        double odA = spA.PipeOdMm > 10.0 ? spA.PipeOdMm : PipeSizeTable.FromNps(spA.NpsSize).OdMm;
+                        double odB = spB.PipeOdMm > 10.0 ? spB.PipeOdMm : PipeSizeTable.FromNps(spB.NpsSize).OdMm;
+                        double insuA = Math.Max(0.0, spA.SourceAtta.InsulationMm);
+                        double insuB = Math.Max(0.0, spB.SourceAtta.InsulationMm);
+                        double clearGapMm = lateralCenterDist - 0.5 * (odA + odB) - insuA - insuB;
+
+                        // Also keep total cluster lateral span within realistic MaxGroupedSpanMm
+                        if (axialDist <= opts.MaxAxialOffsetMm &&
+                            lateralCenterDist >= 25.0 &&
+                            clearGapMm <= opts.MaxClearPipeGapMm)
                         {
-                            visited[cand] = true;
-                            queue.Enqueue(cand);
+                            // Check total span from seed so long chains across distant equipment never form
+                            Vector3D dpSeed = spB.SourceAtta.PositionMm - rawSpecs[seed].SourceAtta.PositionMm;
+                            double latFromSeed = Math.Abs(dpSeed.X * latA.X + dpSeed.Y * latA.Y);
+                            if (latFromSeed <= opts.MaxGroupedSpanMm)
+                            {
+                                visited[cand] = true;
+                                queue.Enqueue(cand);
+                            }
                         }
                     }
                 }
@@ -493,11 +511,11 @@ namespace VfrPipeSupport.Core.Engine
 
                 if (hasSurfaces)
                 {
-                    // Pass 1: tight search directly under column(s)
+                    // Pass 1: tight search directly under support column(s)
                     bestSurf = FindNearestStructureSurface(probes, bopZ, topZ, refZ, isHanging, surfaces, opts.StructureSearchRadiusMm, opts.MaxLegHeightMm, out bestTargetZ);
-                    // Pass 2: wider beam/floor search (up to 850mm) if no beam directly under center
+                    // Pass 2: moderate beam/slab search (up to 350mm) if leg sits slightly beside beam flange
                     if (bestSurf == null)
-                        bestSurf = FindNearestStructureSurface(probes, bopZ, topZ, refZ, isHanging, surfaces, Math.Max(opts.StructureSearchRadiusMm, 850.0), opts.MaxLegHeightMm, out bestTargetZ);
+                        bestSurf = FindNearestStructureSurface(probes, bopZ, topZ, refZ, isHanging, surfaces, Math.Max(opts.StructureSearchRadiusMm, 350.0), opts.MaxLegHeightMm, out bestTargetZ);
                 }
 
                 if (bestSurf != null && !double.IsNaN(bestTargetZ))
@@ -546,6 +564,16 @@ namespace VfrPipeSupport.Core.Engine
             {
                 ScannedStructureSurface sf = surfaces[si];
                 if (sf == null) continue;
+
+                // Ignore tiny vertical rods/bolts/fittings that are not real structural beams or floor slabs
+                double dx = sf.MaxXMm - sf.MinXMm;
+                double dy = sf.MaxYMm - sf.MinYMm;
+                double dz = sf.MaxZMm - sf.MinZMm;
+                if (dx < 60.0 && dy < 60.0) continue;
+                if (dx < 120.0 && dy < 120.0 && dz > 400.0 &&
+                    !string.Equals(sf.ElementType, "SCTN", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(sf.ElementType, "GENSEC", StringComparison.OrdinalIgnoreCase))
+                    continue;
 
                 // Vertical eligibility check first (super fast!)
                 double candZ;

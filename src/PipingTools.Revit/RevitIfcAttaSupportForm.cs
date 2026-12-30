@@ -32,6 +32,7 @@ namespace PipingIso.Revit
         private ComboBox _cmbSourceLink;
         private NumericUpDown _numDefaultH;
         private CheckBox _chkGroupParallel;
+        private NumericUpDown _numMaxPipeGapCm;
         private CheckBox _chkAutoPortal;
         private CheckBox _chkAutoHeight;
         private CheckBox _chkFallbackFloor;
@@ -177,33 +178,57 @@ namespace PipingIso.Revit
 
             _chkGroupParallel = new CheckBox
             {
-                Text = "تجمیع هوشمند لوله‌های مجاور (سایز معادل)",
+                Text = "تجمیع لوله‌های مجاور (سایز معادل)",
                 Checked = true,
                 AutoSize = true,
                 Location = new System.Drawing.Point(14, 48),
-                Font = new Font("Segoe UI", 8.4F, FontStyle.Bold),
+                Font = new Font("Segoe UI", 8.2F, FontStyle.Bold),
                 ForeColor = System.Drawing.Color.FromArgb(3, 105, 161)
             };
-            _chkGroupParallel.CheckedChanged += (s, e) => ReapplySmartOptimization();
+            _chkGroupParallel.CheckedChanged += (s, e) =>
+            {
+                if (_numMaxPipeGapCm != null) _numMaxPipeGapCm.Enabled = _chkGroupParallel.Checked;
+                ReapplySmartOptimization();
+            };
+
+            var lblGap = new Label
+            {
+                Text = "فاصله≤(cm):",
+                AutoSize = true,
+                Location = new System.Drawing.Point(224, 49),
+                Font = new Font("Segoe UI", 8.0F, FontStyle.Bold),
+                ForeColor = System.Drawing.Color.FromArgb(3, 105, 161)
+            };
+            _numMaxPipeGapCm = new NumericUpDown
+            {
+                Location = new System.Drawing.Point(296, 46),
+                Width = 54,
+                Minimum = 1,
+                Maximum = 100,
+                DecimalPlaces = 0,
+                Increment = 5,
+                Value = 15
+            };
+            _numMaxPipeGapCm.ValueChanged += (s, e) => ReapplySmartOptimization();
 
             _chkAutoPortal = new CheckBox
             {
-                Text = "ارتقا به فریم دوپایه (دهانه > 1.4m)",
+                Text = "دوپایه (>1.4m)",
                 Checked = true,
                 AutoSize = true,
-                Location = new System.Drawing.Point(272, 48),
-                Font = new Font("Segoe UI", 8.2F),
+                Location = new System.Drawing.Point(358, 48),
+                Font = new Font("Segoe UI", 8.0F),
                 ForeColor = VfrBrandingBar.SlateMid
             };
             _chkAutoPortal.CheckedChanged += (s, e) => ReapplySmartOptimization();
 
             _chkAutoHeight = new CheckBox
             {
-                Text = "محاسبه هوشمند طول پایه تا نزدیک‌ترین سازه/کف",
+                Text = "ارتفاع خودکار تا سازه/STEP",
                 Checked = true,
                 AutoSize = true,
-                Location = new System.Drawing.Point(482, 48),
-                Font = new Font("Segoe UI", 8.4F, FontStyle.Bold),
+                Location = new System.Drawing.Point(468, 48),
+                Font = new Font("Segoe UI", 8.2F, FontStyle.Bold),
                 ForeColor = System.Drawing.Color.FromArgb(21, 128, 61)
             };
             _chkAutoHeight.CheckedChanged += (s, e) => ReapplySmartOptimization();
@@ -213,8 +238,8 @@ namespace PipingIso.Revit
                 Text = "کف جایگزین (m):",
                 Checked = false,
                 AutoSize = true,
-                Location = new System.Drawing.Point(772, 48),
-                Font = new Font("Segoe UI", 8.2F),
+                Location = new System.Drawing.Point(664, 48),
+                Font = new Font("Segoe UI", 8.0F),
                 ForeColor = VfrBrandingBar.SlateMid
             };
             _chkFallbackFloor.CheckedChanged += (s, e) =>
@@ -225,7 +250,7 @@ namespace PipingIso.Revit
 
             _numFallbackFloorM = new NumericUpDown
             {
-                Location = new System.Drawing.Point(892, 45),
+                Location = new System.Drawing.Point(778, 45),
                 Width = 90,
                 Minimum = -5000M,
                 Maximum = 10000M,
@@ -248,7 +273,7 @@ namespace PipingIso.Revit
             topCard.Controls.AddRange(new System.Windows.Forms.Control[]
             {
                 lblSrc, _cmbSourceLink, lblDefH, _numDefaultH, btnScan,
-                _chkGroupParallel, _chkAutoPortal, _chkAutoHeight, _chkFallbackFloor, _numFallbackFloorM,
+                _chkGroupParallel, lblGap, _numMaxPipeGapCm, _chkAutoPortal, _chkAutoHeight, _chkFallbackFloor, _numFallbackFloorM,
                 _lblStats
             });
 
@@ -380,6 +405,7 @@ namespace PipingIso.Revit
             return new SmartAttaOptimizationOptions
             {
                 GroupAdjacentParallelPipes = _chkGroupParallel != null && _chkGroupParallel.Checked,
+                MaxClearPipeGapMm = _numMaxPipeGapCm != null ? ((double)_numMaxPipeGapCm.Value * 10.0) : 150.0,
                 AutoUpgradeWideTPostToPortal = _chkAutoPortal != null && _chkAutoPortal.Checked,
                 AutoCalculateHeightToStructure = _chkAutoHeight != null && _chkAutoHeight.Checked,
                 UseFallbackFloorElevation = _chkFallbackFloor != null && _chkFallbackFloor.Checked,
